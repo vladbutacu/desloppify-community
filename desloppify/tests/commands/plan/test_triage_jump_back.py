@@ -28,6 +28,24 @@ def _state_with_issues(*ids: str, dimension: str = "naming") -> dict:
     return {"issues": issues, "scan_count": 5, "dimension_scores": {}}
 
 
+def _observe_report(*ids: str) -> str:
+    """Build a valid observe report: one YAML-template entry per issue id.
+
+    #575 rework: short/holistic issue ids are parseable, so observe reports
+    are validated for per-issue verdict entries.
+    """
+    entries = []
+    for fid in ids:
+        entries.append(
+            f"- hash: {fid}\n"
+            "  verdict: genuine\n"
+            f"  verdict_reasoning: Confirmed reviewing {fid} against test.py.\n"
+            "  files_read: [test.py]\n"
+            "  recommendation: Fix the flagged pattern in test.py.\n"
+        )
+    return "\n".join(entries)
+
+
 def _plan_with_stages(*stage_names: str, confirmed: bool = False) -> dict:
     plan = empty_plan()
     plan["queue_order"] = list(TRIAGE_STAGE_IDS)
@@ -206,10 +224,10 @@ class TestJumpBackObserve:
 
         _patch_triage(monkeypatch, plan, state)
 
-        new_report = (
-            "Completely revised observation after discovering additional naming "
-            "patterns in the codebase that change the analysis significantly."
-        )
+        # #575 rework: short/holistic issue ids are now parseable, so observe
+        # reports are validated for per-issue verdict entries — a prose-only
+        # report is rejected. Use the YAML observe template instead.
+        new_report = _observe_report("r1", "r2", "r3", "r4", "r5")
         args = _fake_args(stage="observe", report=new_report)
         triage_mod.cmd_plan_triage(args)
 

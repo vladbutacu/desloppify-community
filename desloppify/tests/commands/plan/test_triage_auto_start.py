@@ -31,6 +31,24 @@ def _state_with_issues(*ids: str, dimension: str = "naming") -> dict:
     return {"issues": issues, "scan_count": 5, "dimension_scores": {}}
 
 
+def _observe_report(*ids: str) -> str:
+    """Build a valid observe report: one YAML-template entry per issue id.
+
+    #575 rework: short/holistic issue ids are parseable, so observe reports
+    are validated for per-issue verdict entries.
+    """
+    entries = []
+    for fid in ids:
+        entries.append(
+            f"- hash: {fid}\n"
+            "  verdict: genuine\n"
+            f"  verdict_reasoning: Confirmed reviewing {fid} against test.py.\n"
+            "  files_read: [test.py]\n"
+            "  recommendation: Fix the flagged pattern in test.py.\n"
+        )
+    return "\n".join(entries)
+
+
 def _fake_runtime(state: dict):
     return type("Ctx", (), {"state": state, "config": {}})()
 
@@ -156,11 +174,10 @@ class TestAutoStartTriage:
         state = _state_with_issues("r1", "r2", "r3", "r4", "r5")
         _patch_triage(monkeypatch, plan, state)
 
-        long_report = (
-            "This is a thorough analysis of the naming and architecture issues. "
-            "The main themes are inconsistent naming conventions across modules, "
-            "and some architectural coupling between components."
-        )
+        # #575 rework: short/holistic issue ids are now parseable, so observe
+        # reports are validated for per-issue verdict entries — a prose-only
+        # report is rejected. Use the YAML observe template instead.
+        long_report = _observe_report("r1", "r2", "r3", "r4", "r5")
         args = _fake_args(stage="observe", report=long_report)
         triage_mod.cmd_plan_triage(args)
 

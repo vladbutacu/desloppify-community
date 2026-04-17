@@ -29,6 +29,24 @@ def _state_with_review_issues(*ids: str) -> dict:
     return {"issues": issues, "scan_count": 5, "dimension_scores": {}}
 
 
+def _observe_report(*ids: str) -> str:
+    """Build a valid observe report: one YAML-template entry per issue id.
+
+    #575 rework: short/holistic issue ids are parseable, so observe reports
+    are validated for per-issue verdict entries.
+    """
+    entries = []
+    for fid in ids:
+        entries.append(
+            f"- hash: {fid}\n"
+            "  verdict: genuine\n"
+            f"  verdict_reasoning: Confirmed reviewing {fid} against test.py.\n"
+            "  files_read: [test.py]\n"
+            "  recommendation: Fix the flagged pattern in test.py.\n"
+        )
+    return "\n".join(entries)
+
+
 def _plan_with_stages(*stage_names: str, confirmed: bool = False) -> dict:
     plan = empty_plan()
     plan["queue_order"] = list(TRIAGE_STAGE_IDS)
@@ -122,7 +140,9 @@ class TestObserveLogging:
 
         _patch_triage(monkeypatch, plan, state)
 
-        report = "A sufficiently long analysis of themes and root causes across the codebase with contradictions noted"
+        # #575 rework: parseable ids mean observe reports are validated for
+        # per-issue verdict entries — use the YAML observe template.
+        report = _observe_report("r1", "r2")
         args = _fake_args(stage="observe", report=report)
         triage_mod.cmd_plan_triage(args)
         assert "triage_observe" in _log_actions(plan)
