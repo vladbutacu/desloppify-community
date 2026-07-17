@@ -231,18 +231,64 @@ def collapse_clusters(items: list[WorkQueueItem], plan: dict) -> list[WorkQueueI
             cname, members, clusters.get(cname, {})
         )
 
-    # Replace the first member in place, then skip subsequent members.
+    # Manual cluster names in explicit queue order.  Cluster mapping
+    # insertion order is incidental: ``plan cluster reorder`` moves member
+    # IDs in ``queue_order`` and expects collapsed manual clusters to follow
+    # that same order.  Each collapsed manual cluster surfaces once the walk
+    # reaches its first live member's queue position, so reordering holds
+    # without displacing earlier queued (e.g. singleton prerequisite) work.
+    queue_order = plan.get("queue_order", [])
+    queue_positions: dict[str, int] = {}
+    for position, issue_id in enumerate(queue_order):
+        queue_positions.setdefault(issue_id, position)
+
+    def _manual_gate(name: str) -> int:
+        return min(
+            (
+                queue_positions[member["id"]]
+                for member in cluster_members[name]
+                if member["id"] in queue_positions
+            ),
+            default=len(queue_order),
+        )
+
+    pending_manual = sorted(
+        (
+            name
+            for name in clusters
+            if not clusters[name].get("auto") and name in meta_items
+        ),
+        key=_manual_gate,
+    )
+
+    # Walk in order: replace first auto-cluster member with meta-item, skip
+    # subsequent members; emit each pending manual cluster's meta-item when
+    # the walk reaches its gate position.
     seen_clusters: set[str] = set()
     rest: list[WorkQueueItem] = []
     for item in items:
+        item_pos = queue_positions.get(item.get("id", ""))
+        if item_pos is not None:
+            while pending_manual and _manual_gate(pending_manual[0]) <= item_pos:
+                name = pending_manual.pop(0)
+                seen_clusters.add(name)
+                rest.append(meta_items[name])
         cname = fid_to_cluster.get(item.get("id", ""))
         if cname and cname in meta_items:
-            if cname not in seen_clusters:
+            if cname in seen_clusters:
+                continue
+            # Auto-clusters collapse in-place; manual ones wait for their
+            # queue-position gate.
+            if clusters.get(cname, {}).get("auto"):
                 seen_clusters.add(cname)
                 rest.append(meta_items[cname])
             # skip individual member
         else:
             rest.append(item)
+    # Manual clusters never reached by the walk (unqueued members) keep their
+    # sorted fallback order at the tail.
+    for name in pending_manual:
+        rest.append(meta_items[name])
 
     return rest
 

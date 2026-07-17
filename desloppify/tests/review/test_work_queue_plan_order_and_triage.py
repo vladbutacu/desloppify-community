@@ -49,8 +49,7 @@ def _state(issues: list[dict], *, dimension_scores: dict | None = None) -> dict:
 # ── Cluster collapse ─────────────────────────────────────
 
 
-@pytest.mark.parametrize("auto", [True, False])
-def test_collapse_clusters_preserves_order(auto):
+def test_collapse_clusters_preserves_order():
     """Cluster meta-item appears at position of first member, not re-sorted."""
     from desloppify.engine._work_queue.plan_order import collapse_clusters
 
@@ -63,7 +62,7 @@ def test_collapse_clusters_preserves_order(auto):
     }
     plan["clusters"]["auto/unused"] = {
         "name": "auto/unused",
-        "auto": auto,
+        "auto": True,
         "cluster_key": "auto::unused",
         "issue_ids": ["u1", "u2"],
         "description": "Remove 2 unused issues",
@@ -94,6 +93,7 @@ def test_manual_clusters_follow_member_order_instead_of_creation_order():
     from desloppify.engine._work_queue.plan_order import collapse_clusters
 
     plan = {
+        "queue_order": ["strategy::classify", "target", "a1", "b1", "a2", "b2"],
         "clusters": {
             "later": {"auto": False, "issue_ids": ["b1", "b2"]},
             "earlier": {"auto": False, "issue_ids": ["a1", "a2"]},
@@ -106,11 +106,48 @@ def test_manual_clusters_follow_member_order_instead_of_creation_order():
 
     result = collapse_clusters(items, plan)
 
+    # With items in queue order, manual clusters collapse at their first
+    # live member's position: ``earlier`` precedes ``later`` despite the
+    # cluster map's creation order.
     assert [item["id"] for item in result] == [
         "strategy::classify", "target", "earlier", "later",
     ]
     assert [item["id"] for item in result[2]["members"]] == ["a1", "a2"]
     assert [item["id"] for item in result[3]["members"]] == ["b1", "b2"]
+
+
+def test_collapse_manual_clusters_respects_explicit_queue_order():
+    """Manual cluster display follows member order, not cluster-map insertion order."""
+    from desloppify.engine._work_queue.plan_order import collapse_clusters
+
+    plan = {
+        "queue_order": ["first-1", "first-2", "later-1", "later-2"],
+        "clusters": {
+            # Deliberately inserted first even though it was reordered behind
+            # ``first`` in the execution queue.
+            "later": {
+                "auto": False,
+                "issue_ids": ["later-1", "later-2"],
+                "description": "The later manual packet",
+            },
+            "first": {
+                "auto": False,
+                "issue_ids": ["first-1", "first-2"],
+                "description": "The first manual packet",
+            },
+        },
+    }
+    items = [
+        {"id": "later-1", "kind": "issue", "detector": "review", "detail": {}},
+        {"id": "first-1", "kind": "issue", "detector": "review", "detail": {}},
+        {"id": "later-2", "kind": "issue", "detector": "review", "detail": {}},
+        {"id": "first-2", "kind": "issue", "detector": "review", "detail": {}},
+        {"id": "other", "kind": "issue", "detector": "smells", "detail": {}},
+    ]
+
+    result = collapse_clusters(items, plan)
+
+    assert [item["id"] for item in result] == ["first", "later", "other"]
 
 
 # -- Plan-ordered subjective items surface despite objective backlog --------
