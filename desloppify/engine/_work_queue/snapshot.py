@@ -515,6 +515,7 @@ def _build_backlog(
     p: _Partitions,
     execution_ids: set[str],
 ) -> list[WorkQueueItem]:
+    """Return visible backlog items once, preserving partition priority."""
     backlog: list[WorkQueueItem] = []
     seen_ids = set(execution_ids)
     for item in (
@@ -526,7 +527,7 @@ def _build_backlog(
         *p.postflight_workflow_items,
         *p.triage_items,
     ):
-        item_id = item.get("id", "")
+        item_id = str(item.get("id", ""))
         if item_id in seen_ids:
             continue
         seen_ids.add(item_id)
