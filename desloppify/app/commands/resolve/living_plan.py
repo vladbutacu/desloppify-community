@@ -187,12 +187,6 @@ def update_living_plan_after_resolve(
         completed_clusters = _completed_cluster_names(plan, all_resolved, state=state)
         phase_before = current_lifecycle_phase(plan)
         purged = purge_ids(plan, all_resolved)
-        resolved_refs, open_refs = _step_ref_sets(state, all_resolved)
-        step_messages = auto_complete_steps(
-            plan, resolved_refs=resolved_refs, open_refs=open_refs
-        )
-        for msg in step_messages:
-            print(colorize(msg, "green"))
         append_log_entry(
             plan,
             "resolve",
@@ -201,6 +195,10 @@ def update_living_plan_after_resolve(
             note=getattr(args, "note", None),
             detail={"status": args.status, "attestation": attestation},
         )
+        if args.status == "fixed":
+            step_messages = auto_complete_steps(plan)
+            for msg in step_messages:
+                print(colorize(msg, "green"))
         if completed_clusters:
             for cluster_name in completed_clusters:
                 append_log_entry(

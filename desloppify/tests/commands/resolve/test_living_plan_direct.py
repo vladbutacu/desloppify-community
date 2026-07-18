@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 
 import desloppify.app.commands.resolve.living_plan as living_plan_mod
+from desloppify.engine.plan_ops import skip_items
 
 
 def _args(*, status: str = "fixed", note: str | None = None) -> argparse.Namespace:
@@ -71,7 +72,7 @@ def test_update_living_plan_after_resolve_fixed_flow(monkeypatch, capsys) -> Non
     monkeypatch.setattr(living_plan_mod, "load_plan", lambda _p=None: plan)
     monkeypatch.setattr(living_plan_mod, "purge_ids", lambda _plan, _ids: 1)
     monkeypatch.setattr(
-        living_plan_mod, "auto_complete_steps", lambda _plan, **_kwargs: ["step complete"]
+        living_plan_mod, "auto_complete_steps", lambda _plan: ["step complete"]
     )
     monkeypatch.setattr(
         living_plan_mod, "append_log_entry", lambda *_a, **_k: calls.append("log")
@@ -101,6 +102,99 @@ def test_update_living_plan_after_resolve_fixed_flow(monkeypatch, capsys) -> Non
     assert "Plan updated: 1 item(s)" in out
     assert calls.count("log") == 2  # resolve + cluster_done
     assert "add" in calls and "clear" in calls and "save" in calls
+
+
+def test_update_living_plan_auto_completes_steps_after_fixed_resolve(
+    monkeypatch,
+) -> None:
+    resolved_id = "review::core::fixed_elsewhere"
+    plan = {
+        "queue_order": [resolved_id],
+        "execution_log": [],
+        "overrides": {resolved_id: {"cluster": "core"}},
+        "clusters": {
+            "core": {
+                "issue_ids": [resolved_id],
+                "action_steps": [
+                    {
+                        "title": "Finish the core migration",
+                        "issue_refs": ["fixed_elsewhere"],
+                    }
+                ],
+            }
+        },
+    }
+
+    monkeypatch.setattr(living_plan_mod, "has_living_plan", lambda _p=None: True)
+    monkeypatch.setattr(living_plan_mod, "load_plan", lambda _p=None: plan)
+    monkeypatch.setattr(
+        living_plan_mod, "add_uncommitted_issues", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
+        living_plan_mod, "invalidate_postflight_scan", lambda *_a, **_k: False
+    )
+    monkeypatch.setattr(living_plan_mod, "save_plan", lambda *_a, **_k: None)
+
+    updated_plan, _ctx = living_plan_mod.update_living_plan_after_resolve(
+        args=_args(status="fixed"),
+        all_resolved=[resolved_id],
+        attestation="attest",
+    )
+
+    assert updated_plan is plan
+    assert any(
+        entry["action"] == "resolve" and entry["detail"]["status"] == "fixed"
+        for entry in plan["execution_log"]
+    )
+    assert plan["clusters"]["core"]["action_steps"][0]["done"] is True
+
+
+def test_update_living_plan_keeps_temporary_skipped_steps_incomplete(
+    monkeypatch,
+) -> None:
+    blocked_id = "review::core::external_release_gate"
+    resolved_id = "review::other::fixed_elsewhere"
+    plan = {
+        "queue_order": [blocked_id, resolved_id],
+        "execution_log": [],
+        "overrides": {
+            blocked_id: {"cluster": "core"},
+            resolved_id: {"cluster": "other"},
+        },
+        "clusters": {
+            "core": {
+                "issue_ids": [blocked_id],
+                "action_steps": [
+                    {
+                        "title": "Retire the external bridge",
+                        "issue_refs": ["external_release_gate"],
+                    }
+                ],
+            },
+            "other": {"issue_ids": [resolved_id]},
+        },
+    }
+    skip_items(plan, [blocked_id], kind="temporary")
+
+    monkeypatch.setattr(living_plan_mod, "has_living_plan", lambda _p=None: True)
+    monkeypatch.setattr(living_plan_mod, "load_plan", lambda _p=None: plan)
+    monkeypatch.setattr(
+        living_plan_mod, "add_uncommitted_issues", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
+        living_plan_mod, "invalidate_postflight_scan", lambda *_a, **_k: False
+    )
+    monkeypatch.setattr(living_plan_mod, "save_plan", lambda *_a, **_k: None)
+
+    updated_plan, _ctx = living_plan_mod.update_living_plan_after_resolve(
+        args=_args(status="fixed"),
+        all_resolved=[resolved_id],
+        attestation="attest",
+    )
+
+    assert updated_plan is plan
+    assert plan["skipped"][blocked_id]["kind"] == "temporary"
+    assert plan["clusters"]["core"]["action_steps"][0].get("done") is not True
 
 
 def test_update_living_plan_after_resolve_does_not_focus_stale_fixed_member(
@@ -211,11 +305,13 @@ def test_update_living_plan_after_resolve_marks_all_completed_clusters_done(
     monkeypatch.setattr(living_plan_mod, "has_living_plan", lambda _p=None: True)
     monkeypatch.setattr(living_plan_mod, "load_plan", lambda _p=None: plan)
     monkeypatch.setattr(living_plan_mod, "purge_ids", lambda _plan, _ids: 2)
-    monkeypatch.setattr(living_plan_mod, "auto_complete_steps", lambda _plan, **_kwargs: [])
+    monkeypatch.setattr(living_plan_mod, "auto_complete_steps", lambda _plan: [])
     monkeypatch.setattr(
         living_plan_mod,
         "append_log_entry",
-        lambda _plan, event, **kwargs: calls.append((event, kwargs.get("cluster_name"))),
+        lambda _plan, event, **kwargs: calls.append(
+            (event, kwargs.get("cluster_name"))
+        ),
     )
     monkeypatch.setattr(
         living_plan_mod, "add_uncommitted_issues", lambda *_a, **_k: None
@@ -262,7 +358,7 @@ def test_update_living_plan_after_resolve_reconciles_when_queue_drains(
         return 1
 
     monkeypatch.setattr(living_plan_mod, "purge_ids", _purge)
-    monkeypatch.setattr(living_plan_mod, "auto_complete_steps", lambda _plan, **_kwargs: [])
+    monkeypatch.setattr(living_plan_mod, "auto_complete_steps", lambda _plan: [])
     monkeypatch.setattr(living_plan_mod, "append_log_entry", lambda *_a, **_k: None)
     monkeypatch.setattr(
         living_plan_mod, "add_uncommitted_issues", lambda *_a, **_k: None
@@ -314,7 +410,7 @@ def test_update_living_plan_after_resolve_skips_reconcile_without_state(
     monkeypatch.setattr(living_plan_mod, "has_living_plan", lambda _p=None: True)
     monkeypatch.setattr(living_plan_mod, "load_plan", lambda _p=None: plan)
     monkeypatch.setattr(living_plan_mod, "purge_ids", lambda _plan, _ids: 1)
-    monkeypatch.setattr(living_plan_mod, "auto_complete_steps", lambda _plan, **_kwargs: [])
+    monkeypatch.setattr(living_plan_mod, "auto_complete_steps", lambda _plan: [])
     monkeypatch.setattr(living_plan_mod, "append_log_entry", lambda *_a, **_k: None)
     monkeypatch.setattr(
         living_plan_mod, "add_uncommitted_issues", lambda *_a, **_k: None
@@ -358,7 +454,7 @@ def test_update_living_plan_after_resolve_reconciles_once_when_invalidated_and_d
         return 1
 
     monkeypatch.setattr(living_plan_mod, "purge_ids", _purge)
-    monkeypatch.setattr(living_plan_mod, "auto_complete_steps", lambda _plan, **_kwargs: [])
+    monkeypatch.setattr(living_plan_mod, "auto_complete_steps", lambda _plan: [])
     monkeypatch.setattr(living_plan_mod, "append_log_entry", lambda *_a, **_k: None)
     monkeypatch.setattr(
         living_plan_mod, "add_uncommitted_issues", lambda *_a, **_k: None
