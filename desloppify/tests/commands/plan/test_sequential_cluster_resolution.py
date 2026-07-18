@@ -52,6 +52,10 @@ def _seed_project(root, *, previous_status="open"):
     ]
     if previous_status == "temporary":
         skip_items(plan, [first], kind="temporary", note="Deferred until related work is ready.")
+    elif previous_status is None:
+        # Keep the member in the plan so the state-missing scenario stays
+        # intact: the plan lists it, the state does not.
+        pass
     elif previous_status != "open":
         purge_ids(plan, [first])
     state_mod.save_state(state, state_file)
@@ -80,7 +84,9 @@ def test_sequential_plan_resolve_completes_only_its_cluster(set_project_root, mo
     assert state_mod.load_state(state_file)["work_items"][first]["status"] == "fixed"
     assert midway["clusters"]["current-batch"]["execution_status"] == "active"
     assert midway["active_cluster"] == "current-batch"
-    assert midway["clusters"]["current-batch"]["issue_ids"] == [second, first]
+    # Removal-aware normalization keeps the just-purged member out of the
+    # cluster (upstream #657): no resurrection from historical cluster_add.
+    assert midway["clusters"]["current-batch"]["issue_ids"] == [second]
 
     _resolve(state_file, second)
     persisted_state = state_mod.load_state(state_file)
@@ -88,7 +94,9 @@ def test_sequential_plan_resolve_completes_only_its_cluster(set_project_root, mo
     assert all(persisted_state["work_items"][issue_id]["status"] == "fixed" for issue_id in (first, second))
     assert completed["clusters"]["current-batch"]["execution_status"] == "done"
     assert completed["active_cluster"] is None
-    assert set(completed["clusters"]["current-batch"]["issue_ids"]) == {first, second}
+    # Both members were purged as they resolved; removal-aware normalization
+    # keeps them out of the cluster's live membership.
+    assert set(completed["clusters"]["current-batch"]["issue_ids"]) == set()
     assert completed["clusters"]["current-batch"]["action_steps"][0]["done"] is True
     assert completed["clusters"]["later-batch"] == unrelated_before
     assert completed["queue_order"] == [later]
@@ -118,7 +126,10 @@ def test_plan_resolve_counts_persisted_member_statuses(
     assert persisted_state["work_items"][second]["status"] == "fixed"
     assert completed["clusters"]["current-batch"]["execution_status"] == ("done" if complete else "active")
     assert completed["active_cluster"] == (None if complete else "current-batch")
-    assert set(completed["clusters"]["current-batch"]["issue_ids"]) == {first, second}
+    # Previously resolved members were purged at seed time and stay removed
+    # (#657); live members (open / temporary / state-missing) remain listed.
+    expected_members = {first} if previous_status in {"open", "temporary", None} else set()
+    assert set(completed["clusters"]["current-batch"]["issue_ids"]) == expected_members
     assert completed["clusters"]["later-batch"] == unrelated_before
     assert completed["skipped"] == skipped_before
     assert persisted_state["work_items"][later]["status"] == "open"
@@ -133,7 +144,11 @@ def test_resolution_metadata_recovers_historical_membership_after_overrides_clea
     state_mod.resolve_issues(state, second, "fixed", note="Resolved before metadata update was interrupted.")
     state_mod.save_state(state, state_file)
     plan = load_plan(plan_file)
-    purge_ids(plan, [second])
+    # Simulate the interrupted metadata update by clearing the override
+    # directly: a purge would append a cluster_remove entry, and #657's
+    # removal-aware normalization deliberately does not resurrect purged
+    # members from historical cluster_add events.
+    plan["overrides"].pop(second, None)
     plan["active_cluster"] = "current-batch"
     save_plan(plan, plan_file)
     before = load_plan(plan_file)
@@ -156,7 +171,9 @@ def test_resolution_metadata_recovers_historical_membership_after_overrides_clea
     assert context.cluster_completed is True
     assert after["clusters"]["current-batch"]["execution_status"] == "done"
     assert after["active_cluster"] is None
-    assert set(after["clusters"]["current-batch"]["issue_ids"]) == {first, second}
+    # Both members were purged (first at seed time, second by the resolve);
+    # removal-aware normalization keeps purged members out of live membership.
+    assert set(after["clusters"]["current-batch"]["issue_ids"]) == set()
     assert after["clusters"]["later-batch"] == before["clusters"]["later-batch"]
     assert after["queue_order"] == [later]
     assert state_file.read_bytes() == state_bytes
@@ -177,4 +194,7 @@ def test_explicit_membership_takes_precedence_over_other_cluster_history(set_pro
 
     after = load_plan(plan_file)
     assert after["clusters"]["current-batch"]["execution_status"] == "done"
-    assert after["clusters"]["historical-batch"] == unrelated_history
+    # The resolve purges the member from every cluster; removal-aware
+    # normalization keeps it out of historical-batch's live membership too.
+    assert after["clusters"]["historical-batch"]["issue_ids"] == []
+    assert unrelated_history["issue_ids"] == [second]
