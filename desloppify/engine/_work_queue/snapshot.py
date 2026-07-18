@@ -120,6 +120,7 @@ def _is_objective_item(item: WorkQueueItem, *, skipped_ids: set[str]) -> bool:
 
 
 def _review_issue_items(items: Iterable[WorkQueueItem]) -> list[WorkQueueItem]:
+    """Return subjective review findings eligible for review postflight."""
     return [item for item in items if is_review_work_item(item)]
 
 
@@ -166,7 +167,6 @@ def _merge_execution_candidates(
 ) -> tuple[list[WorkQueueItem], list[WorkQueueItem]]:
     """Merge queue-owned execution items with objective defaults."""
     explicit_queue_ids = _live_planned_queue_ids(plan)
-
     queued_non_review_items = [
         item
         for item in all_issue_items
@@ -282,16 +282,7 @@ def _phase_for_snapshot(
     # during postflight remains backlog-only until postflight ends; queued
     # review findings still belong to the review postflight phase.
     suppress_postflight_signals = has_execution and (
-        persisted_phase == "execute"
-        or (
-            persisted_phase is None
-            and raw_phase == "execute"
-            and any(
-                counts_toward_objective_backlog(item)
-                for item in explicit_queue_items
-            )
-        )
-        or raw_phase is None
+        persisted_phase == "execute" or raw_phase is None
     )
     prefer_scan = raw_phase == "execute" and not has_execution
     if suppress_postflight_signals:
