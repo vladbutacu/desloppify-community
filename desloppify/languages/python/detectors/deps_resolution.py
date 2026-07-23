@@ -120,6 +120,12 @@ def resolve_absolute_import(
     of the importing file up to ``scan_root`` is tried as a package root, so
     service-rooted absolute imports (Django apps under ``backend/service/``,
     ``src/`` layouts, monorepo subprojects) resolve correctly.
+
+    Each candidate root is probed directly (``<root>/<parts>``) and through
+    the conventional src layout (``<root>/src/<parts>``), so packages living
+    under ``src/<package>/`` resolve without special configuration. Roots are
+    probed in order with the scan root first, keeping resolution pinned to the
+    scanned project in monorepos with sibling projects.
     """
     parts = module_path.split(".")
     scan_base = scan_root.resolve()
@@ -138,12 +144,13 @@ def resolve_absolute_import(
     candidates += [project_root / root for root in declared_source_roots(str(project_root))]
 
     for base in candidates:
-        target_base = base
-        for part in parts:
-            target_base = target_base / part
-        resolved = try_resolve_path(target_base)
-        if resolved:
-            return resolved
+        for probe_base in (base, base / "src"):
+            target_base = probe_base
+            for part in parts:
+                target_base = target_base / part
+            resolved = try_resolve_path(target_base)
+            if resolved:
+                return resolved
     return None
 
 
