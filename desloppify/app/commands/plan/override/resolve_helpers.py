@@ -66,15 +66,21 @@ def print_cluster_guard(cluster_name: str, issue_ids: list[str], state: dict) ->
             "dim",
         )
     )
-def split_synthetic_patterns(patterns: list[str]) -> tuple[list[str], list[str]]:
-    """Partition synthetic workflow/triage patterns from real issue patterns."""
+
+
+def _is_plan_only_synthetic_id(pattern: str) -> bool:
+    """Return whether a synthetic ID has no state-backed work item."""
     # Strategy findings are stored work items; purging their queue IDs alone
     # leaves them open and makes the next queue reconstruct them immediately.
-    synthetic = [
-        pattern for pattern in patterns
-        if is_synthetic_id(pattern) and not pattern.startswith(STRATEGY_PREFIX)
+    return is_synthetic_id(pattern) and not pattern.startswith(STRATEGY_PREFIX)
+
+
+def split_synthetic_patterns(patterns: list[str]) -> tuple[list[str], list[str]]:
+    """Partition plan-only synthetic IDs from state-backed work-item patterns."""
+    synthetic = [pattern for pattern in patterns if _is_plan_only_synthetic_id(pattern)]
+    remaining = [
+        pattern for pattern in patterns if not _is_plan_only_synthetic_id(pattern)
     ]
-    remaining = [pattern for pattern in patterns if pattern not in synthetic]
     return synthetic, remaining
 
 
