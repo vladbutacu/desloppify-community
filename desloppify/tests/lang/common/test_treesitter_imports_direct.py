@@ -619,3 +619,56 @@ def test_dep_graph_ignores_self_import(tmp_path, monkeypatch):
     assert graph[str(module)]["imports"] == set()
     assert graph[str(module)]["importers"] == set()
     reset_luau_import_caches()
+
+
+def test_graph_edges_survive_a_relative_file_list(monkeypatch, tmp_path: Path) -> None:
+    """Regression (#696): edges were dropped when ``file_list`` held relative paths.
+
+    On backlog-landing the caller-frame contract (27f2662a) covers the same
+    defect: the graph is built in an absolutized coordinate system and
+    relabeled to the caller's keys at the end, so relative file lists keep
+    their spelling while edges survive.
+    """
+    import os
+
+    source_file = tmp_path / "src" / "main.js"
+    dep_file = tmp_path / "src" / "support.js"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_text("import './support.js';\n", encoding="utf-8")
+    dep_file.write_text("export const x = 1;\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    file_list = ["src/main.js", "src/support.js"]
+
+    monkeypatch.setattr(graph_mod, "_get_parser", lambda _grammar: ("parser", "language"))
+    monkeypatch.setattr(graph_mod, "_make_query", lambda _language, source: source)
+    monkeypatch.setattr(
+        graph_mod,
+        "get_or_parse_tree",
+        lambda filepath, *_a, **_k: (b"", SimpleNamespace(root_node=filepath)),
+    )
+    # The builder hands tree parsing absolutized paths (caller-frame contract),
+    # so match query results on the basename.
+    main_match = [(0, {"path": FakeNode("string", text="'./support.js'")})]
+    monkeypatch.setattr(
+        graph_mod,
+        "_run_query",
+        lambda _query, root: main_match if str(root).endswith("main.js") else [],
+    )
+    monkeypatch.setattr(graph_mod, "_unwrap_node", lambda node: node)
+
+    spec = SimpleNamespace(
+        grammar="javascript",
+        import_query="imports",
+        # What resolve_js_import actually does: join onto the source file's
+        # directory, in whatever space the source file was given in.
+        resolve_import=lambda text, source, _scan: os.path.normpath(
+            os.path.join(os.path.dirname(source), text)
+        ),
+    )
+
+    graph = graph_mod.ts_build_dep_graph(tmp_path, spec, file_list)
+
+    assert graph["src/main.js"]["imports"] == {"src/support.js"}
+    assert graph["src/support.js"]["importers"] == {"src/main.js"}
+    assert graph["src/support.js"]["importer_count"] == 1
