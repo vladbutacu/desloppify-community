@@ -90,6 +90,8 @@ def _scoped_plan(plan: dict, triage_issue_ids: set[str] | None) -> dict:
     """
     if triage_issue_ids is None:
         return plan
+    if not triage_issue_ids:
+        return {**plan, "clusters": {}}
     active = _active_cluster_names(plan, triage_issue_ids)
     return {
         **plan,
