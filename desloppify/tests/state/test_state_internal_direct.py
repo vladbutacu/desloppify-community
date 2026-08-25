@@ -227,6 +227,7 @@ def test_fixed_resolution_can_verify_auto_resolved_issue():
         status="fixed",
         note="verified absent after a clean scan",
         attestation="I verified the detector result",
+        reattribute_auto_resolved=True,
     )
 
     assert resolved_ids == [issue["id"]]
