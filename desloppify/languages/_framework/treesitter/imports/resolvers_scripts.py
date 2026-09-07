@@ -423,7 +423,7 @@ def _shared_prefix_length(left: str, right: str) -> int:
     left_parts = os.path.normcase(left).split(os.sep)
     right_parts = os.path.normcase(right).split(os.sep)
     shared = 0
-    for a, b in zip(left_parts, right_parts):
+    for a, b in zip(left_parts, right_parts, strict=False):
         if a != b:
             break
         shared += 1
