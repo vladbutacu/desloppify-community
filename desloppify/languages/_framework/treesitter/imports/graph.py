@@ -150,6 +150,9 @@ def ts_build_dep_graph(
             resolved_key = str(Path(resolved).resolve())
             if resolved_key not in file_set:
                 continue
+            # A file that resolves to itself is not its own importer.
+            if resolved_key == filepath:
+                continue
 
             graph[filepath]["imports"].add(resolved_key)
             graph[resolved_key]["importers"].add(filepath)
