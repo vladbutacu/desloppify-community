@@ -437,6 +437,11 @@ def _build_workspace_package_index_cached(
         if manifest.name != "Cargo.toml":
             continue
         manifest_dir = manifest.parent.resolve()
+        # Prune nested repository trees: a manifest below a directory that is
+        # itself a git repository (a worktree or vendored checkout) belongs to
+        # another project, not this workspace's package index.
+        if _under_nested_repository(manifest_dir, root):
+            continue
         for name in {
             read_package_name(manifest_dir),
             read_library_crate_name(manifest_dir),
@@ -444,6 +449,25 @@ def _build_workspace_package_index_cached(
             if name:
                 packages[name] = manifest_dir
     return packages
+
+
+def _under_nested_repository(manifest_dir: Path, root: Path) -> bool:
+    """Return True when *manifest_dir* sits inside a nested git repository.
+
+    The workspace root itself is exempt; any descendant directory carrying its
+    own ``.git`` starts a different project whose packages must not enter this
+    workspace's index.
+    """
+    try:
+        rel_parts = manifest_dir.relative_to(root.resolve()).parts
+    except ValueError:
+        return False
+    current = root.resolve()
+    for part in rel_parts[:-1]:
+        current = current / part
+        if (current / ".git").exists():
+            return True
+    return False
 
 
 @functools.lru_cache(maxsize=64)
