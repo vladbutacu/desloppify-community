@@ -96,3 +96,27 @@ def test_resolving_other_work_keeps_temporarily_deferred_step_pending(ref: str) 
     assert plan["clusters"]["later"]["action_steps"][0].get("done") is not True
     assert plan["skipped"][pending_id]["kind"] == "temporary"
     assert messages == ["  Step 1 of 'current' auto-completed: Current work"]
+
+
+def test_auto_complete_steps_only_touches_steps_hit_by_this_resolution() -> None:
+    plan = {
+        "queue_order": [],
+        "clusters": {
+            "resolved-cluster": {
+                "action_steps": [{"title": "Resolved", "issue_refs": ["hash1111"]}]
+            },
+            "unrelated-cluster": {
+                "action_steps": [{"title": "Still open", "issue_refs": ["hash2222"]}]
+            },
+        },
+    }
+
+    messages = auto_complete_steps(
+        plan,
+        resolved_refs={"review::resolved", "hash1111"},
+        open_refs={"review::still-open", "hash2222"},
+    )
+
+    assert plan["clusters"]["resolved-cluster"]["action_steps"][0]["done"] is True
+    assert plan["clusters"]["unrelated-cluster"]["action_steps"][0].get("done") is not True
+    assert messages == ["  Step 1 of 'resolved-cluster' auto-completed: Resolved"]
