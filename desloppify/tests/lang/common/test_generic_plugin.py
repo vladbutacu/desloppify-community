@@ -11,6 +11,18 @@ from unittest.mock import patch
 
 import pytest
 
+from desloppify.languages._framework.generic_parts.parsers import (
+    ToolParserError,
+    parse_phpstan,
+)
+from desloppify.languages._framework.generic_parts.tool_factories import make_detect_fn
+from desloppify.languages._framework.generic_parts.tool_runner import (
+    resolve_command_argv,
+    run_tool_result,
+)
+from desloppify.languages._framework.generic_parts.tool_spec import (
+    normalize_tool_specs,
+)
 from desloppify.languages._framework.generic_support.core import (
     generic_lang,
     make_file_finder,
@@ -22,15 +34,6 @@ from desloppify.languages._framework.generic_support.core import (
     parse_json,
     parse_ktlint,
     parse_rubocop,
-)
-from desloppify.languages._framework.generic_parts.tool_factories import make_detect_fn
-from desloppify.languages._framework.generic_parts.parsers import ToolParserError, parse_phpstan
-from desloppify.languages._framework.generic_parts.tool_runner import (
-    resolve_command_argv,
-    run_tool_result,
-)
-from desloppify.languages._framework.generic_parts.tool_spec import (
-    normalize_tool_specs,
 )
 
 
@@ -251,22 +254,25 @@ class TestParseKtlint:
             }
         ]
         entries = parse_ktlint(json.dumps(payload), Path("."))
+        # PR #778 moved the rule out of the message into `detail` and the id.
         assert entries == [
             {
                 "file": "src/main/Foo.kt",
                 "line": 10,
-                "message": "Newline expected (standard:class-signature)",
+                "message": "Newline expected",
+                "id": "ktlint_violation::standard:class-signature::10:5",
+                "detail": {"rule": "standard:class-signature", "column": 5},
             }
         ]
 
     def test_handles_multiple_files_and_errors(self):
         payload = [
-            {"file": "a.kt", "errors": [{"line": 1, "message": "m1", "rule": "r1"}]},
+            {"file": "a.kt", "errors": [{"line": 1, "column": 1, "message": "m1", "rule": "r1"}]},
             {
                 "file": "b.kt",
                 "errors": [
-                    {"line": 2, "message": "m2", "rule": "r2"},
-                    {"line": 3, "message": "m3", "rule": "r3"},
+                    {"line": 2, "column": 3, "message": "m2", "rule": "r2"},
+                    {"line": 3, "column": 5, "message": "m3", "rule": "r3"},
                 ],
             },
         ]
@@ -556,8 +562,8 @@ class TestToolSpecNormalization:
 @pytest.mark.usefixtures("_cleanup_registry")
 class TestGenericLang:
     def test_registers_and_resolves(self):
-        from desloppify.languages._framework.registry import state as registry_state
         from desloppify.languages._framework.base.types import LangConfig
+        from desloppify.languages._framework.registry import state as registry_state
 
         cfg = generic_lang(
             name="test_generic_lang_1",

@@ -98,6 +98,35 @@ def parse_json(output: str, scan_path: Path) -> list[dict]:
     return entries
 
 
+def parse_ktlint(output: str, scan_path: Path) -> list[dict]:
+    """Parse ktlint's per-file JSON objects containing nested errors."""
+    del scan_path
+    data = _load_json_output(output, parser_name="ktlint")
+    if not isinstance(data, list):
+        raise ToolParserError("ktlint output must be a JSON array")
+    entries: list[dict] = []
+    for item in data:
+        if not isinstance(item, dict) or not isinstance(item.get("errors"), list):
+            raise ToolParserError("ktlint file entry must contain an errors array")
+        filename = item.get("file")
+        if not isinstance(filename, str) or not filename:
+            raise ToolParserError("ktlint file entry is missing its filename")
+        for error in item["errors"]:
+            if not isinstance(error, dict):
+                raise ToolParserError("ktlint error must be an object")
+            line = _coerce_line(error.get("line"))
+            column = _coerce_line(error.get("column"))
+            message, rule = error.get("message"), error.get("rule")
+            if line is None or column is None or not isinstance(message, str) or not isinstance(rule, str):
+                raise ToolParserError("ktlint error is missing location, message or rule")
+            entries.append({
+                "file": filename, "line": line, "message": message,
+                "id": f"ktlint_violation::{rule}::{line}:{column}",
+                "detail": {"rule": rule, "column": column},
+            })
+    return entries
+
+
 def parse_rubocop(output: str, scan_path: Path) -> list[dict]:
     """Parse RuboCop JSON: `{"files": [{"path": ..., "offenses": [...]}]}`."""
     del scan_path
@@ -176,35 +205,6 @@ def parse_eslint(output: str, scan_path: Path) -> list[dict]:
         for msg in fobj.get("messages") or []:
             line = _coerce_line(msg.get("line", 0))
             message = msg.get("message", "")
-            if filepath and message and line is not None:
-                entries.append({"file": str(filepath), "line": line, "message": str(message)})
-    return entries
-
-
-def parse_ktlint(output: str, scan_path: Path) -> list[dict]:
-    """Parse ktlint `--reporter=json` output.
-
-    Shape: ``[{"file": ..., "errors": [{"line", "column", "message", "rule"}]}]``.
-    This differs from the generic flat ``json`` format (which expects
-    top-level ``file``/``line``/``message`` keys per entry) and from the
-    ESLint format (which nests under ``filePath``/``messages``), so it needs
-    its own parser rather than reusing either.
-    """
-    del scan_path
-    entries: list[dict] = []
-    data = _load_json_output(output, parser_name="ktlint")
-    for fobj in data if isinstance(data, list) else []:
-        if not isinstance(fobj, dict):
-            continue
-        filepath = fobj.get("file", "")
-        for err in fobj.get("errors") or []:
-            if not isinstance(err, dict):
-                continue
-            line = _coerce_line(err.get("line", 0))
-            message = err.get("message", "")
-            rule = err.get("rule", "")
-            if rule:
-                message = f"{message} ({rule})"
             if filepath and message and line is not None:
                 entries.append({"file": str(filepath), "line": line, "message": str(message)})
     return entries
@@ -339,11 +339,11 @@ PARSERS: dict[str, ToolParser] = {
     "gnu": parse_gnu,
     "golangci": parse_golangci,
     "json": parse_json,
+    "ktlint": parse_ktlint,
     "credo": parse_credo,
     "phpstan": parse_phpstan,
     "rubocop": parse_rubocop,
     "cargo": parse_cargo,
-    "ktlint": parse_ktlint,
     "eslint": parse_eslint,
     "next_lint": parse_next_lint,
     "air": parse_air,
