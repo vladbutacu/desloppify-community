@@ -13,7 +13,6 @@ from desloppify.intelligence.review.feedback_contract import (
     TRUSTED_IMPORT_COVERAGE_OVERRIDE_FLAG,
 )
 
-
 _SUPPORTED_RUNNERS = {"codex", "opencode", "rovodev"}
 
 
@@ -235,6 +234,8 @@ def enforce_trusted_import_coverage_gate(
     colorize_fn,
 ) -> None:
     """Block trusted assessment import when selected assessment dimensions are missing."""
+    # Missing *selected* dimensions fail closed; unselected scored dimensions
+    # the packet deliberately omitted do not block a complete run.
     missing_selected_dims = [dim for dim in selected_dims if dim in set(missing_dims)]
     if not missing_selected_dims:
         return
