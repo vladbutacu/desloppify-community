@@ -1,4 +1,4 @@
-"""Triage accepts shared work only when its steps account for each issue."""
+"""Triage accepts consolidated steps covering related issues in one logical change."""
 
 from __future__ import annotations
 
@@ -66,27 +66,6 @@ def test_organize_accepts_one_step_covering_a_small_shared_cluster(
     ok, message = validate_stage("organize", plan, state, tmp_path)
 
     assert ok, message
-
-
-@pytest.mark.parametrize("coverage", ["none", "partial", "duplicate-and-foreign"])
-def test_organize_rejects_consolidated_steps_without_full_member_coverage(
-    tmp_path: Path,
-    coverage: str,
-) -> None:
-    plan, state = _shared_service_plan(3)
-    cluster = plan["clusters"]["shared-service"]
-    first_id = cluster["issue_ids"][0]
-    references = {
-        "none": [],
-        "partial": cluster["issue_ids"][:2],
-        "duplicate-and-foreign": [first_id, first_id, "review::src/other.php::other"],
-    }
-    cluster["action_steps"][0]["issue_refs"] = references[coverage]
-
-    ok, message = validate_stage("organize", plan, state, tmp_path)
-
-    assert not ok
-    assert "Unenriched clusters: shared-service" == message
 
 
 def test_organize_combines_coverage_from_multiple_shared_steps(tmp_path: Path) -> None:

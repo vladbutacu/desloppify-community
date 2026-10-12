@@ -116,36 +116,19 @@ def unenriched_clusters(
 
     Requirements:
     - Every cluster needs a description and at least one action_step.
-    - Small clusters (< 5 issues) need a concrete plan for every issue:
-      consolidated steps may link all members through issue_refs. Legacy
-      steps without full references still need at least one step per issue.
-      Large clusters (>= 5) just need steps overall.
+    - An action step may cover multiple related issues. Step detail and issue
+      references are validated by the later enrich stage.
     """
     gaps: list[tuple[str, list[str]]] = []
     clusters = plan.get("clusters", {})
     for name in scoped_manual_clusters_with_issues(plan, state):
         cluster = clusters.get(name, {})
-        issue_ids = cluster_issue_ids(cluster)
         missing: list[str] = []
         if not cluster.get("description"):
             missing.append("description")
         steps = cluster.get("action_steps") or []
-        issue_count = len(issue_ids)
         if not steps:
             missing.append("action_steps")
-        elif issue_count < 5 and len(steps) < issue_count:
-            planned_ids = {
-                ref
-                for step in steps
-                if isinstance(step, dict)
-                for ref in (step.get("issue_refs") or [])
-                if isinstance(ref, str)
-            }
-            if not set(issue_ids).issubset(planned_ids):
-                missing.append(
-                    f"action_steps (have {len(steps)}, need >= {issue_count} "
-                    f"or issue_refs covering all {issue_count} issues)"
-                )
         if missing:
             gaps.append((name, missing))
     return gaps
