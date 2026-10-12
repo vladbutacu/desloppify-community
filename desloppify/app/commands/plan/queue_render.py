@@ -190,6 +190,9 @@ def _build_queue_items(
             count=None,
             status="open",
             include_subjective=True,
+            # Pin the resolved target explicitly so the threshold cannot
+            # regress to the library default if the context is rebuilt.
+            subjective_threshold=context.target_strict,
             context=context,
             include_skipped=include_skipped,
         ),
