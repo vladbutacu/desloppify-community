@@ -7,8 +7,8 @@ from pathlib import Path
 
 from desloppify.base.discovery.file_paths import count_lines
 from desloppify.languages._framework.facade_common import (
-    facade_tier_confidence,
     detect_reexport_facades_common,
+    facade_tier_confidence,
 )
 
 
@@ -26,6 +26,8 @@ def is_py_facade(filepath: str) -> dict | None:
     imports_from: list[str] = []
     for node in tree.body:
         if isinstance(node, ast.Import | ast.ImportFrom):
+            if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+                continue
             if isinstance(node, ast.ImportFrom) and node.module:
                 imports_from.append(node.module)
             elif isinstance(node, ast.Import):
