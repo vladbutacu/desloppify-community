@@ -14,13 +14,14 @@ ASSERT_PATTERNS = [
     re.compile(r"\bEXPECT_[A-Z_]+\b"),
     re.compile(r"\b(?:STATIC_)?(?:REQUIRE|CHECK)(?:_[A-Z_]+)?\s*\("),
     re.compile(r"\b(?:SUCCEED|FAIL|FAIL_CHECK)\s*\("),
+    re.compile(r"\bTest(?:Equal|NotEqual|True|False|Null|NotNull)(?:<[^;\n]+?>)?\s*\("),
 ]
 MOCK_PATTERNS = [re.compile(r"\bMOCK_METHOD\b"), re.compile(r"\bFakeIt\b")]
 SNAPSHOT_PATTERNS: list[re.Pattern[str]] = []
 TEST_FUNCTION_RE = re.compile(
     r"\b(?:TEST(?:_F|_P)?|"
     r"(?:TEMPLATE_(?:PRODUCT_)?|TEMPLATE_LIST_)?TEST_CASE(?:_METHOD|_SIG)?|"
-    r"SCENARIO(?:_METHOD)?)\s*\("
+    r"SCENARIO(?:_METHOD)?|IMPLEMENT_(?:SIMPLE|COMPLEX|NETWORKED)_AUTOMATION_TEST)\s*\("
 )
 BARREL_BASENAMES: set[str] = set()
 _INCLUDE_RE = re.compile(r'(?m)^\s*#include\s*[<"]([^>"]+)[>"]')
