@@ -17,7 +17,7 @@ from desloppify.languages._framework.base.shared_phases import (
 from desloppify.languages._framework.base.types import LangRuntimeContract
 from desloppify.languages._framework.generic_parts.parsers import PARSERS
 from desloppify.languages._framework.generic_parts.tool_factories import _record_tool_failure_coverage
-from desloppify.languages._framework.generic_parts.tool_runner import run_tool_result
+from desloppify.languages._framework.generic_parts.tool_runner import ToolRunResult, run_tool_result
 from desloppify.languages.cxx._helpers import build_cxx_dep_graph
 from desloppify.languages.cxx.extractors import CXX_HEADER_EXTENSIONS, find_cxx_files
 from desloppify.state_io import Issue
@@ -38,9 +38,9 @@ CXX_COMPLEXITY_SIGNALS = [
 _CPPCHECK_BATCH_SIZE = 25
 _CPPCHECK_SMELL_ID = "cppcheck_issue"
 _CPPCHECK_CMD_PREFIX = (
-    "cppcheck --template='{file}:{line}: {severity}: {message}' "
+    "cppcheck --template='{file}:{line}: {severity}: {id}: {message}' "
     "--enable=all --check-level=exhaustive --inline-suppr "
-    "--language=c++ --std=c++17 --suppress=missingIncludeSystem --quiet"
+    "--std=c++17 --suppress=missingIncludeSystem --quiet"
 )
 
 
@@ -100,8 +100,13 @@ def _compile_db_include_dirs(scan_root: Path, files: list[str]) -> list[str]:
 
 
 def _run_cppcheck_batch(scan_root: Path, files: list[str], include_args: str):
+    # Headers default to C in cppcheck unless the language is specified, so the
+    # dialect is chosen per batch: header-only analysis runs as C++ while actual
+    # C translation units stay separate so C identifiers are not parsed as C++
+    # keywords.
+    language = "c" if all(Path(f).suffix.lower() == ".c" for f in files) else "c++"
     return run_tool_result(
-        f"{_CPPCHECK_CMD_PREFIX} {include_args} {_cppcheck_file_args(files)}",
+        f"{_CPPCHECK_CMD_PREFIX} --language={language} {include_args} {_cppcheck_file_args(files)}",
         scan_root,
         PARSERS["gnu"],
     )
@@ -111,16 +116,6 @@ def _is_header_unused_diagnostic(entry: dict) -> bool:
     filepath = str(entry.get("file", ""))
     message = str(entry.get("message", ""))
     return Path(filepath).suffix in CXX_HEADER_EXTENSIONS and " is never used" in message
-
-
-def _is_information_record(entry: dict) -> bool:
-    """Classify cppcheck ``information`` records as non-actionable.
-
-    The information category carries project-level notes (missing include
-    paths, checker reports, normalization notices) rather than per-line
-    source diagnostics, so they must not surface as findings.
-    """
-    return str(entry.get("message", "")).startswith("information: ")
 
 
 def phase_cppcheck_issue(
@@ -135,8 +130,14 @@ def phase_cppcheck_issue(
     include_args = _cppcheck_include_args(files, _compile_db_include_dirs(path, files))
     entries: list[dict] = []
     failure_result = None
-    for idx in range(0, len(files), _CPPCHECK_BATCH_SIZE):
-        batch = files[idx : idx + _CPPCHECK_BATCH_SIZE]
+    c_files = [file for file in files if Path(file).suffix.lower() == ".c"]
+    cxx_files = [file for file in files if Path(file).suffix.lower() != ".c"]
+    batches = [
+        group[idx : idx + _CPPCHECK_BATCH_SIZE]
+        for group in (c_files, cxx_files)
+        for idx in range(0, len(group), _CPPCHECK_BATCH_SIZE)
+    ]
+    for batch in batches:
         batch_result = _run_cppcheck_batch(path, batch, include_args)
         if batch_result.status != "error" or len(batch) == 1:
             entries.extend(batch_result.entries)
@@ -164,11 +165,56 @@ def phase_cppcheck_issue(
             result=failure_result,
         )
 
-    entries = [
-        entry
-        for entry in entries
-        if not _is_header_unused_diagnostic(entry) and not _is_information_record(entry)
-    ]
+    # Analysis notices describe missing configuration or parser limitations,
+    # not defects in the scanned code. Preserve the actual diagnostic IDs so
+    # this classification does not depend on project-specific wording.
+    configuration_ids = {
+        "missingInclude",
+        "missingIncludeSystem",
+        "syntaxError",
+        "unknownMacro",
+        "preprocessorErrorDirective",
+    }
+    actionable = []
+    analysis_notices = []
+    for entry in entries:
+        if _is_header_unused_diagnostic(entry):
+            continue
+        fields = entry["message"].split(": ", 2)
+        if fields[0] == "information" or (
+            len(fields) == 3 and fields[1] in configuration_ids
+        ):
+            analysis_notices.append(entry)
+        else:
+            actionable.append(entry)
+    if analysis_notices:
+        _record_tool_failure_coverage(
+            lang,
+            detector=_CPPCHECK_SMELL_ID,
+            label="cppcheck",
+            result=ToolRunResult(
+                entries=[],
+                status="error",
+                error_kind="tool_configuration",
+                message=f"{len(analysis_notices)} analysis configuration/parser notices",
+            ),
+        )
+        for record in [
+            getattr(lang, "detector_coverage", {}).get(_CPPCHECK_SMELL_ID),
+            *getattr(lang, "coverage_warnings", []),
+        ]:
+            if (
+                isinstance(record, dict)
+                and record.get("detector") == _CPPCHECK_SMELL_ID
+                and record.get("reason") == "tool_configuration"
+            ):
+                record["summary"] = "cppcheck analysis reduced by configuration/parser notices"
+                record["remediation"] = "Supply the correct build configuration and rerun cppcheck."
+        log(
+            f"  cppcheck: {len(analysis_notices)} configuration/parser notices;"
+            " analysis coverage is reduced."
+        )
+    entries = actionable
     if not entries:
         return [], {}
 
