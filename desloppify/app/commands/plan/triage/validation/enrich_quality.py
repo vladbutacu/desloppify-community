@@ -86,7 +86,7 @@ def _scoped_plan(plan: dict, triage_issue_ids: set[str] | None) -> dict:
 
     ``None`` means no triage scoping is needed.  An empty set means a frozen
     triage cycle has no remaining live issues, so no historical clusters may
-    leak back into validation.
+    leak back into validation (#722) — even current manual ones.
     """
     if triage_issue_ids is None:
         return plan
