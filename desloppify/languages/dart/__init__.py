@@ -34,6 +34,7 @@ from desloppify.languages.dart.review import (
     api_surface,
     module_patterns,
 )
+from desloppify.languages.dart.signatures import extract_signature_functions
 
 DART_ENTRY_PATTERNS = [
     "/main.dart",
@@ -97,6 +98,7 @@ class DartConfig(LangConfig):
             migration_pattern_pairs=MIGRATION_PATTERN_PAIRS,
             migration_mixed_extensions=MIGRATION_MIXED_EXTENSIONS,
             extract_functions=extract_functions,
+            extract_signature_functions=extract_signature_functions,
             zone_rules=DART_ZONE_RULES,
         )
 
