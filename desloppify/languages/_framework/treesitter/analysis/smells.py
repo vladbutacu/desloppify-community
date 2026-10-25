@@ -235,6 +235,13 @@ def _terminator_type(node) -> str | None:
     if node.type in _TERMINATOR_TYPES:
         return node.type
 
+    # C# yield return suspends an iterator and resumes at the next statement;
+    # only yield break terminates it. Other languages' yields also resume.
+    if node.type == "yield_statement" and any(
+        token.type == "break" for token in node.children
+    ):
+        return "yield_statement"
+
     # Dart parses a block-bodied `throw value;` as an expression_statement
     # containing throw_expression. Do not descend into larger expressions:
     # a conditional expression containing `throw` does not terminate every
