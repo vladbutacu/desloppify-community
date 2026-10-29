@@ -122,7 +122,7 @@ def test_compile_database_expands_response_files_and_follows_header_includes(tmp
 
 
 def test_response_file_cycles_and_missing_files_do_not_invent_includes(tmp_path):
-    from desloppify.languages.cxx.detectors.deps import _parse_command_tokens
+    from desloppify.languages.cxx.compile_commands import _parse_command_tokens
 
     (tmp_path / "a.rsp").write_text("@b.rsp -Iinclude")
     (tmp_path / "b.rsp").write_text("@a.rsp -DVALUE=1")
@@ -159,3 +159,27 @@ def test_shared_header_keeps_each_translation_units_include_context(tmp_path):
         str(first_config.resolve()),
         str(second_config.resolve()),
     }
+
+
+def test_relative_compile_directory_is_relative_to_database(tmp_path, monkeypatch):
+    source = _write(tmp_path, "src/main.c", '#include "generated.h"\n')
+    header = _write(tmp_path, "generated/generated.h", "#pragma once\n")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "compile_commands.json").write_text(
+        json.dumps(
+            [
+                {
+                    "directory": "build",
+                    "file": "../src/main.c",
+                    "arguments": ["cc", "-I../generated", "-c", "../src/main.c"],
+                }
+            ]
+        )
+    )
+    unrelated = tmp_path / "other"
+    unrelated.mkdir()
+    monkeypatch.chdir(unrelated)
+
+    graph = build_cxx_dep_graph(tmp_path)
+
+    assert str(header) in graph[str(source)]["imports"]
