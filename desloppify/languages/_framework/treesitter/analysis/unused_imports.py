@@ -158,6 +158,10 @@ def detect_unused_imports(
             if spec.grammar == "go" and _is_go_blank_or_dot_import(import_node):
                 continue
 
+            # Wildcard imports (Kotlin/Java `import a.b.*`) bind no single name.
+            if _node_text(import_node).rstrip().rstrip(";").endswith("*"):
+                continue
+
             # Get the import statement's line range so we can exclude it
             # from the search.
             import_start = import_node.start_byte
@@ -196,7 +200,8 @@ def detect_unused_imports(
             if alias_name is None and spec.grammar == "go":
                 name = _extract_go_package_name(raw_path)
             else:
-                name = binding_name or alias_name or _extract_import_name(raw_path)
+                # Backtick-escaped names (Kotlin ``Mockito.`when` ``) are used escaped.
+                name = (binding_name or alias_name or _extract_import_name(raw_path)).strip("`")
             if not name:
                 continue
 
@@ -562,7 +567,7 @@ def _extract_alias(import_node) -> str | None:
             found_as = True
             continue
         # The node immediately after "as" is the alias name.
-        if found_as and child.type in ("name", "identifier", "namespace_name"):
+        if found_as and child.type in ("name", "identifier", "namespace_name", "type_identifier"):
             return _node_text(child)
     return None
 
@@ -580,7 +585,7 @@ def _iter_children(node):
             yield child
         elif child.type in (
             "namespace_use_clause", "import_clause",
-            "namespace_alias", "as_pattern",
+            "namespace_alias", "as_pattern", "import_alias",
         ):
             yield from _iter_children(child)
 
