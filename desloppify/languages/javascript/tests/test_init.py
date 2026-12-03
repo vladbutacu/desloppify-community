@@ -116,8 +116,9 @@ def test_dep_graph_treats_astro_frontmatter_as_importer(cfg, tmp_path, set_proje
     )
 
     graph = cfg.build_dep_graph(tmp_path)
-    config_key = str(config.resolve())
-    astro_key = str((pages / "index.astro").resolve())
+    # The graph preserves discovery's frame: paths relative to the project root.
+    config_key = "src/config.js"
+    astro_key = "src/pages/index.astro"
 
     assert config_key in graph, (
         f"config.js missing from graph; keys: {sorted(graph)[:5]}…"
@@ -150,8 +151,9 @@ def test_dep_graph_treats_mjs_config_as_importer(cfg, tmp_path, set_project_root
     )
 
     graph = cfg.build_dep_graph(tmp_path)
-    helper_key = str(helper.resolve())
-    mjs_key = str((tmp_path / "tool.config.mjs").resolve())
+    # The graph preserves discovery's frame: paths relative to the project root.
+    helper_key = "src/helper.js"
+    mjs_key = "tool.config.mjs"
 
     assert helper_key in graph
     assert mjs_key in graph[helper_key]["importers"]

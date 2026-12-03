@@ -134,15 +134,17 @@ def test_graph_records_framework_files_as_importers(
         framework_extensions=(".astro", ".svelte"),
     )
 
-    astro_abs = str(astro.resolve())
-    svelte_abs = str(svelte.resolve())
-    assert astro_abs in graph[target_abs]["importers"]
-    assert svelte_abs in graph[target_abs]["importers"]
+    # Importer ids follow the framework finder's frame (project-root
+    # relative), matching the graph's preserved key frame.
+    astro_id = str(astro.relative_to(tmp_path))
+    svelte_id = str(svelte.relative_to(tmp_path))
+    assert astro_id in graph[target_abs]["importers"]
+    assert svelte_id in graph[target_abs]["importers"]
     assert graph[target_abs]["importer_count"] == 2
     # Framework files themselves are not graph nodes — they must not show
     # up in orphan or coupling reports.
-    assert astro_abs not in graph
-    assert svelte_abs not in graph
+    assert astro_id not in graph
+    assert svelte_id not in graph
 
 
 def test_graph_framework_pass_is_opt_in(
@@ -273,10 +275,12 @@ def test_framework_pass_supports_vue_and_type_imports(
         framework_extensions=(".astro", ".vue"),
     )
 
-    vue_abs = str(vue.resolve())
-    type_only_abs = str(type_only.resolve())
-    assert vue_abs in graph[target_abs]["importers"]
-    assert type_only_abs in graph[target_abs]["importers"]
+    # Importer ids follow the framework finder's frame (project-root
+    # relative), matching the graph's preserved key frame.
+    vue_id = str(vue.relative_to(tmp_path))
+    type_only_id = str(type_only.relative_to(tmp_path))
+    assert vue_id in graph[target_abs]["importers"]
+    assert type_only_id in graph[target_abs]["importers"]
     assert graph[target_abs]["importer_count"] == 2
 
 

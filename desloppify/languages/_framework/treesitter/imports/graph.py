@@ -173,6 +173,25 @@ def ts_build_dep_graph(
         data["import_count"] = len(data["imports"])
         data["importer_count"] = len(data["importers"])
 
+    # Relabel back into the caller's coordinate system. Discovery supplies
+    # the keys and downstream reports (orphan/coupling) join on them, so the
+    # graph must be keyed exactly by the file_list entries even though all
+    # internal work above ran on absolute paths.
+    key_map = dict(zip(absolute_file_list, file_list))
+    if any(key != original for key, original in key_map.items()):
+        def relabel(key: str) -> str:
+            return key_map.get(key, key)
+
+        graph = {
+            relabel(node): {
+                "imports": {relabel(dep) for dep in data["imports"]},
+                "importers": {relabel(src) for src in data["importers"]},
+                "import_count": data["import_count"],
+                "importer_count": data["importer_count"],
+            }
+            for node, data in graph.items()
+        }
+
     return graph
 
 
@@ -221,7 +240,10 @@ def _add_framework_importers(
                 resolved = os.path.normpath(os.path.join(scan_path, resolved))
             if resolved not in file_set:
                 continue
-            graph[resolved]["importers"].add(importer_abs)
+            # Keep the importer id in the finder's frame so it relabels
+            # consistently with the graph keys; only resolution needs the
+            # absolute path.
+            graph[resolved]["importers"].add(filepath)
 
 
 def make_ts_dep_builder(
