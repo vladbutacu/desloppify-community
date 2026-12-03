@@ -1,6 +1,8 @@
 # Desloppify - an agent harness to make your codebase 🤌
 
-[![PyPI version](https://img.shields.io/pypi/v/desloppify)](https://pypi.org/project/desloppify/) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+[![PyPI version](https://img.shields.io/pypi/v/desloppify-community)](https://pypi.org/project/desloppify-community/) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+
+This is the community-maintained continuation of [peteromallet/desloppify](https://github.com/peteromallet/desloppify), kept alive here as [vladbutacu/desloppify-community](https://github.com/vladbutacu/desloppify-community) while the upstream backlog of pull requests and issues is being worked through.
 
 Desloppify gives your AI coding agent the tools to identify, understand, and systematically improve codebase quality. It combines mechanical detection (dead code, duplication, complexity) with subjective LLM review (naming, abstractions, module boundaries), then works through a prioritized fix loop. State persists across scans so it chips away over multiple sessions, and the scoring is designed to resist gaming.
 
@@ -138,8 +140,6 @@ LLMs are actually good at spotting this now, if you ask them the right questions
 So we're trying to define what "good" looks like as a score that's actually worth optimizing. Not a lint score you game to 100 by suppressing warnings. Something where improving the number means the codebase genuinely got better. That's hard, and we're not done, but the anti-gaming stuff matters to us a lot — it's the difference between a useful signal and a vanity metric.
 
 The hope is that anyone can use this to build something a seasoned engineer would look at and respect. That's the bar we're aiming for.
-
-If you'd like to join a community of vibe engineers who want to build beautiful things, [come hang out](https://discord.gg/aZdzbZrHaY).
 
 <img src="assets/engineering.png" width="100%">
 
