@@ -1,9 +1,11 @@
 # release-please reads Conventional Commit messages, and squash merges use the PR title.
-# pull_request_target runs with the base branch's workflow and never checks out PR code.
+# plain pull_request, not pull_request_target: GitHub's Dec 2026 entitlement policy
+# blocks pull_request_target at startup unless the repo opts in, and this job only
+# reads the PR title, so it never needs the privileged trigger.
 name: pr-title
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, edited, synchronize]
 
 permissions: {}
