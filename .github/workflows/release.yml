@@ -1,0 +1,30 @@
+# release-please keeps a release PR open that bumps the version in
+# pyproject.toml and writes CHANGELOG.md from Conventional Commits.
+# Merging that PR creates the GitHub release. This repository does not
+# publish to PyPI; releases are GitHub-only.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+# Serialize release PR and release creation across pushes.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          # GITHUB_TOKEN is enough here: the fork has no required checks on
+          # release PRs, so the pushes-with-no-workflows limitation does not
+          # apply (agentkit needs its release App for that).
+          token: ${{ secrets.GITHUB_TOKEN }}
