@@ -26,9 +26,10 @@ sync-docs:
 	cp docs/*.md desloppify/data/global/
 
 install-hooks:
-	mkdir -p .git/hooks
-	cp .githooks/pre-commit .git/hooks/pre-commit
-	chmod +x .git/hooks/pre-commit
+	@hooks_dir="$$(git rev-parse --git-path hooks)"; \
+	mkdir -p "$$hooks_dir"; \
+	cp .githooks/pre-commit "$$hooks_dir/pre-commit"; \
+	chmod +x "$$hooks_dir/pre-commit"
 	@echo "Git hooks installed."
 
 install-ci-tools: install-hooks
@@ -72,10 +73,10 @@ package-smoke: install-ci-tools
 	python -m venv .pkg-smoke
 	. .pkg-smoke/bin/activate && \
 		python -m pip install --upgrade pip && \
-		WHEEL=$$(ls -t dist/desloppify-*.whl | head -n 1) && \
+		WHEEL=$$(ls -t dist/desloppify_community-*.whl | head -n 1) && \
 		python -m pip install "$$WHEEL[full]" && \
 		python -c "from importlib.resources import files; from pathlib import Path; docs=Path('docs'); bundled=files('desloppify.data.global'); names=sorted(p.name for p in docs.glob('*.md')); assert names; missing=[name for name in names if not bundled.joinpath(name).is_file()]; assert not missing, f'missing bundled docs: {missing}'; mismatched=[name for name in names if bundled.joinpath(name).read_text(encoding='utf-8') != (docs / name).read_text(encoding='utf-8')]; assert not mismatched, f'mismatched bundled docs: {mismatched}'" && \
-		python -c "import importlib.metadata as m,sys; extras=set(m.metadata('desloppify').get_all('Provides-Extra') or []); required={'full','treesitter','python-security','scorecard'}; missing=required-extras; print('missing extras metadata:', sorted(missing)) if missing else None; sys.exit(1 if missing else 0)" && \
+		python -c "import importlib.metadata as m,sys; extras=set(m.metadata('desloppify-community').get_all('Provides-Extra') or []); required={'full','treesitter','python-security','scorecard'}; missing=required-extras; print('missing extras metadata:', sorted(missing)) if missing else None; sys.exit(1 if missing else 0)" && \
 		desloppify --help > /dev/null
 	rm -rf .pkg-smoke
 
