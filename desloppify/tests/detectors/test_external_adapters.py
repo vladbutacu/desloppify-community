@@ -499,12 +499,13 @@ class TestBanditExcludeIntegration:
         config = PythonConfig()
         captured_kwargs = {}
 
-        def _fake_bandit(path, zone_map, **kwargs):
+        def _fake_bandit(discovered_files, zone_map, **kwargs):
             from desloppify.languages.python.detectors.bandit_adapter import (
                 BanditRunStatus,
                 BanditScanResult,
             )
 
+            captured_kwargs["files"] = discovered_files
             captured_kwargs.update(kwargs)
             return BanditScanResult(
                 entries=[], files_scanned=0, status=BanditRunStatus(state="ok")
@@ -513,7 +514,7 @@ class TestBanditExcludeIntegration:
         fake_exclude_dirs = ["/project/src/.venv", "/project/src/__pycache__", "/project/src/vendor"]
         files = ["/project/src/app.py", "/project/src/utils.py"]
         with patch(
-            "desloppify.languages.python._security.detect_with_bandit", _fake_bandit
+            "desloppify.languages.python._security.detect_with_bandit_files", _fake_bandit
         ), patch(
             "desloppify.languages.python._security.collect_exclude_dirs",
             return_value=fake_exclude_dirs,
@@ -523,6 +524,7 @@ class TestBanditExcludeIntegration:
         exclude_dirs = captured_kwargs.get("exclude_dirs", [])
         # Should pass through whatever collect_exclude_dirs returns.
         assert exclude_dirs == fake_exclude_dirs
+        assert captured_kwargs["files"] == files
 
 
 # ── jscpd adapter ────────────────────────────────────────────────────────────
@@ -531,11 +533,27 @@ class TestBanditExcludeIntegration:
 from desloppify.engine.detectors.jscpd_adapter import (  # noqa: E402
     _parse_jscpd_report,
     _run_jscpd_command,
+    _jscpd_timeout_seconds,
     detect_with_jscpd,
 )
 
 
 class TestJscpdAdapter:
+    def test_jscpd_timeout_defaults_to_120_seconds(self, monkeypatch):
+        monkeypatch.delenv("DESLOPPIFY_JSCPD_TIMEOUT_SECONDS", raising=False)
+
+        assert _jscpd_timeout_seconds() == 120
+
+    def test_jscpd_timeout_reads_environment_override(self, monkeypatch):
+        monkeypatch.setenv("DESLOPPIFY_JSCPD_TIMEOUT_SECONDS", "1800")
+
+        assert _jscpd_timeout_seconds() == 1800
+
+    def test_jscpd_timeout_ignores_invalid_environment_override(self, monkeypatch):
+        monkeypatch.setenv("DESLOPPIFY_JSCPD_TIMEOUT_SECONDS", "forever")
+
+        assert _jscpd_timeout_seconds() == 120
+
     def test_returns_none_when_jscpd_not_installed(self, tmp_path):
         with patch(
             "desloppify.engine.detectors.jscpd_adapter._resolve_jscpd_command",
@@ -552,6 +570,28 @@ class TestJscpdAdapter:
             side_effect=subprocess.TimeoutExpired("npx", 120),
         ):
             assert detect_with_jscpd(tmp_path) is None
+
+    def test_detect_uses_environment_timeout_override(self, tmp_path, monkeypatch):
+        report_file = tmp_path / "jscpd-report.json"
+        report_file.write_text(json.dumps({"duplicates": []}))
+        monkeypatch.setenv("DESLOPPIFY_JSCPD_TIMEOUT_SECONDS", "1800")
+
+        def _fake_run(_cmd, **kwargs):
+            assert kwargs["timeout"] == 1800
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch(
+            "desloppify.engine.detectors.jscpd_adapter._resolve_jscpd_command",
+            return_value=["/usr/bin/npx", "--yes", "jscpd"],
+        ), patch(
+            "desloppify.engine.detectors.jscpd_adapter._run_jscpd_command",
+            side_effect=_fake_run,
+        ), patch(
+            "tempfile.TemporaryDirectory"
+        ) as mock_td:
+            mock_td.return_value.__enter__.return_value = str(tmp_path)
+            mock_td.return_value.__exit__.return_value = None
+            assert detect_with_jscpd(tmp_path) == []
 
     def test_timeout_kills_jscpd_process_group(self):
         class FakeProc:
@@ -767,6 +807,27 @@ class TestJscpdAdapter:
             result = detect_with_jscpd(tmp_path)
         assert result == []
 
+    def test_detect_command_disables_jscpd_threshold_failure(self, tmp_path):
+        report_file = tmp_path / "jscpd-report.json"
+        report_file.write_text(json.dumps({"duplicates": []}))
+
+        def _fake_run(cmd, **kwargs):
+            assert cmd[cmd.index("--threshold") + 1] == "100"
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch(
+            "desloppify.engine.detectors.jscpd_adapter._resolve_jscpd_command",
+            return_value=["/usr/bin/npx", "--yes", "jscpd"],
+        ), patch(
+            "desloppify.engine.detectors.jscpd_adapter._run_jscpd_command",
+            side_effect=_fake_run,
+        ), patch("tempfile.TemporaryDirectory") as mock_td:
+            mock_td.return_value.__enter__.return_value = str(tmp_path)
+            mock_td.return_value.__exit__.return_value = None
+            result = detect_with_jscpd(tmp_path)
+
+        assert result == []
+
 
 # ── Extended ruff smells adapter ─────────────────────────────────────────────
 
@@ -955,6 +1016,13 @@ from desloppify.base.discovery.source import collect_exclude_dirs  # noqa: E402
 
 
 class TestCollectExcludeDirs:
+    def test_resolves_relative_scan_root(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        result = collect_exclude_dirs(Path("."), extra_exclusions=(".tools", ".local"))
+        assert all(Path(path).is_absolute() for path in result)
+        assert str(tmp_path / ".tools") in result
+        assert str(tmp_path / ".local") in result
+
     def test_returns_absolute_paths(self, tmp_path):
         with patch(
             "desloppify.base.discovery.source.get_exclusions", return_value=()
@@ -1001,6 +1069,23 @@ class TestCollectExcludeDirs:
         # glob pattern should not appear
         assert not any("vendor" in p for p in result)
 
+    def test_returns_absolute_paths_for_relative_scan_root(self, monkeypatch, tmp_path):
+        """A relative scan root must still yield absolute exclusion paths.
+
+        Python scan roots are derived from relative source paths, so a repo
+        whose files span several top-level dirs produces ``Path(".")``. Bandit
+        is handed an absolute scan target, so relative exclusions never match
+        and excluded directories get scanned anyway.
+        """
+        monkeypatch.chdir(tmp_path)
+        with patch(
+            "desloppify.base.discovery.source.get_exclusions",
+            return_value=("vendored",),
+        ):
+            result = collect_exclude_dirs(Path("."))
+        assert all(Path(p).is_absolute() for p in result)
+        assert str((tmp_path / "vendored").resolve()) in result
+
     def test_deduplicates(self, tmp_path):
         """Runtime exclusion that overlaps with DEFAULT_EXCLUSIONS doesn't produce dupes."""
         with patch(
@@ -1010,3 +1095,22 @@ class TestCollectExcludeDirs:
             result = collect_exclude_dirs(tmp_path)
         node_entries = [p for p in result if p.endswith("/node_modules")]
         assert len(node_entries) == 1
+
+    def test_relative_scan_root_resolves_against_project_root(self, tmp_path):
+        """A relative scan_root must still yield absolute exclude paths.
+
+        External tools (bandit) receive absolute scan targets; relative
+        excludes would silently never match (venv findings leak through).
+        """
+        with patch(
+            "desloppify.base.discovery.source.get_exclusions", return_value=()
+        ), patch(
+            "desloppify.base.discovery.source.get_project_root",
+            return_value=tmp_path,
+        ):
+            result = collect_exclude_dirs(Path("agents/my-agent"))
+        assert result
+        expected_prefix = str(tmp_path / "agents" / "my-agent")
+        assert all(p.startswith(expected_prefix) for p in result)
+        basenames = {p.rsplit("/", 1)[-1] for p in result}
+        assert ".venv" in basenames

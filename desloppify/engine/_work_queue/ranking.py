@@ -32,6 +32,7 @@ from desloppify.engine._work_queue.ranking_output import (
 from desloppify.engine._work_queue.synthetic import subjective_strict_scores
 from desloppify.engine._work_queue.types import WorkQueueItem
 from desloppify.engine.planning.helpers import CONFIDENCE_ORDER
+from desloppify.engine.policy.zones import should_skip_detector_in_zone
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +141,8 @@ def build_issue_items(
             continue
         if not status_matches(issue.get("status", "open"), status_filter):
             continue
+        if should_skip_detector_in_zone(issue.get("zone"), issue.get("detector")):
+            continue
         if chronic and not (
             issue.get("status") == "open" and issue.get("reopen_count", 0) >= 2
         ):
@@ -177,6 +180,11 @@ def build_issue_items(
             item,
             supported_fixers=supported_fixers,
         )
+        if (
+            item["action_type"] == "auto_fix"
+            and not item["primary_command"].startswith("desloppify autofix ")
+        ):
+            item["action_type"] = "manual_fix"
 
         if not scope_matches(item, scope):
             continue

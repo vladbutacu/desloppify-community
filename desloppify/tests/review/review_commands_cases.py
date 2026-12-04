@@ -100,6 +100,25 @@ class TestBatchDimensionCoverageNotices:
         assert "Still missing: type_safety" in out
         assert "--path src --dimensions type_safety" in out
 
+    def test_trusted_import_gate_ignores_unselected_dimensions(self):
+        review_scope_mod.enforce_trusted_import_coverage_gate(
+            missing_dims=["type_safety"],
+            selected_dims=["design_coherence"],
+            allow_partial=False,
+            scan_path=".",
+            colorize_fn=lambda text, _tone: text,
+        )
+
+    def test_trusted_import_gate_rejects_a_missing_selected_dimension(self):
+        with pytest.raises(CommandError, match="incomplete selected-dimension coverage"):
+            review_scope_mod.enforce_trusted_import_coverage_gate(
+                missing_dims=["type_safety", "test_strategy"],
+                selected_dims=["type_safety"],
+                allow_partial=False,
+                scan_path=".",
+                colorize_fn=lambda text, _tone: text,
+            )
+
 
 class TestCmdReviewPrepare:
     def test_do_prepare_writes_query_json(
@@ -873,7 +892,10 @@ class TestCmdReviewPrepare:
         assert len(packet_files) == 1
         blind_packet = tmp_path / ".desloppify" / "review_packet_blind.json"
         assert blind_packet.exists()
-        prompt_files = list(runs_dir.glob("*/prompts/batch-*.md"))
+        # Sort: prompt files are named batch-1.md, batch-2.md; glob order is
+        # filesystem-dependent (differs Linux vs macOS) and the assertions
+        # below assume batch-1 (high_level_elegance, with historical_focus) first.
+        prompt_files = sorted(runs_dir.glob("*/prompts/batch-*.md"))
         assert len(prompt_files) == 2
         prompt_text = prompt_files[0].read_text()
         assert "Blind packet:" in prompt_text

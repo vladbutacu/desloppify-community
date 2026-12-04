@@ -9,7 +9,6 @@ from desloppify.base.exception_sets import CommandError
 
 from ..importing.flags import ReviewImportConfig
 from .execution import CollectBatchResultsRequest
-
 from .scope import (
     collect_reviewed_files_from_batches,
     enforce_trusted_import_coverage_gate,
@@ -143,9 +142,13 @@ def merge_and_write_results(
         merged_assessment_dims + merged_issue_dims
     )
     review_scope["imported_dimensions"] = merged_imported_dims
+    # A selected-dimension run only promises assessments for the dimensions
+    # included in its immutable packet.  Comparing against the language-wide
+    # scorecard here makes every intentional subset look incomplete and blocks
+    # trusted imports such as `--dimensions cross_module_architecture`.
     missing_after_import = print_import_dimension_coverage_notice(
         assessed_dims=merged_assessment_dims,
-        scored_dims=scored_dimensions,
+        scored_dims=packet_dimensions,
         scan_path=scan_path,
         colorize_fn=colorize_fn,
     )
@@ -207,6 +210,7 @@ def import_and_finalize(
         followup_code = run_followup_scan_fn(
             lang_name=lang.name,
             scan_path=str(args.path),
+            state_file=state_file,
         )
         if followup_code != 0:
             raise CommandError(
@@ -223,9 +227,15 @@ def enforce_import_coverage(
     scan_path: str,
     colorize_fn,
 ) -> None:
-    """Apply trusted import coverage gate after merge output is written."""
+    """Apply trusted import coverage gate to the requested review dimensions."""
+    requested_dimensions = set(packet_dimensions)
+    missing_requested_dimensions = [
+        dimension
+        for dimension in missing_after_import
+        if dimension in requested_dimensions
+    ]
     enforce_trusted_import_coverage_gate(
-        missing_dims=missing_after_import,
+        missing_dims=missing_requested_dimensions,
         selected_dims=packet_dimensions,
         allow_partial=allow_partial,
         scan_path=scan_path,

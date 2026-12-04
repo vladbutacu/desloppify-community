@@ -15,6 +15,7 @@ import desloppify.app.commands.plan.override.resolve_helpers as resolve_helpers_
 import desloppify.app.commands.plan.override.resolve_workflow as resolve_workflow_mod
 import desloppify.app.commands.plan.override.skip as override_skip_mod
 import desloppify.app.commands.plan.reorder_handlers as reorder_handlers_mod
+import desloppify.state as state_mod
 from desloppify.base.exception_sets import CommandError
 
 
@@ -48,10 +49,15 @@ def test_override_resolve_helpers_cover_synthetic_split_and_blocked_stages(
     capsys,
 ) -> None:
     synthetic, remaining = resolve_helpers_mod.split_synthetic_patterns(
-        ["triage::reflect", "workflow::create-plan", "unused::src/a.py::X"]
+        [
+            "triage::reflect",
+            "workflow::create-plan",
+            "strategy::owner-boundary-type-safety",
+            "unused::src/a.py::X",
+        ]
     )
     assert synthetic == ["triage::reflect", "workflow::create-plan"]
-    assert remaining == ["unused::src/a.py::X"]
+    assert remaining == ["strategy::owner-boundary-type-safety", "unused::src/a.py::X"]
     assert resolve_helpers_mod.resolve_synthetic_ids(
         ["triage::reflect", "unused::src/a.py::X"]
     ) == (["triage::reflect"], ["unused::src/a.py::X"])
@@ -101,7 +107,6 @@ def test_override_resolve_cmd_confirm_allows_small_cluster(monkeypatch) -> None:
     }
     plan = {"clusters": {"small": {"issue_ids": ["i1", "i2"]}}}
     delegated: list[argparse.Namespace] = []
-    log_entries: list[dict] = []
 
     monkeypatch.setattr(
         override_resolve_cmd_mod,
@@ -109,12 +114,6 @@ def test_override_resolve_cmd_confirm_allows_small_cluster(monkeypatch) -> None:
         lambda _args: SimpleNamespace(state=state),
     )
     monkeypatch.setattr(override_resolve_cmd_mod, "load_plan", lambda: plan)
-    monkeypatch.setattr(
-        override_resolve_cmd_mod,
-        "append_log_entry",
-        lambda *_args, **kwargs: log_entries.append(kwargs),
-    )
-    monkeypatch.setattr(override_resolve_cmd_mod, "save_plan", lambda _plan: None)
     monkeypatch.setattr(override_resolve_cmd_mod, "cmd_resolve", delegated.append)
 
     override_resolve_cmd_mod.cmd_plan_resolve(
@@ -135,7 +134,6 @@ def test_override_resolve_cmd_confirm_allows_small_cluster(monkeypatch) -> None:
     assert delegated[0].patterns == ["small"]
     assert delegated[0].status == "fixed"
     assert delegated[0].attest.startswith("I have actually resolved the small cluster")
-    assert log_entries[0]["cluster_name"] == "small"
 
 
 def test_override_resolve_cmd_confirm_requires_note(capsys) -> None:
@@ -153,6 +151,69 @@ def test_override_resolve_cmd_confirm_requires_note(capsys) -> None:
     override_resolve_cmd_mod.cmd_plan_resolve(args)
     out = capsys.readouterr().out
     assert "--confirm requires --note" in out
+
+
+def test_override_resolve_cmd_resolves_state_backed_strategy_item(monkeypatch) -> None:
+    strategy_id = "strategy::owner-boundary-type-safety"
+    state = state_mod.empty_state()
+    state["work_items"][strategy_id] = {
+        "id": strategy_id,
+        "status": "open",
+        "detector": "strategy",
+        "file": ".",
+        "tier": 2,
+        "confidence": "high",
+        "summary": "Migrate the remaining owner-boundary compatibility seams.",
+    }
+    plan = {"queue_order": [strategy_id], "clusters": {}}
+    delegated: list[argparse.Namespace] = []
+
+    monkeypatch.setattr(
+        override_resolve_cmd_mod,
+        "command_runtime",
+        lambda _args: SimpleNamespace(state=state),
+    )
+    monkeypatch.setattr(override_resolve_cmd_mod, "load_plan", lambda: plan)
+    # Post-#684 the plan-resolve wrapper is transactional: it logs nothing
+    # itself, so only the runtime/plan/workflow seams exist to patch here.
+    monkeypatch.setattr(
+        override_resolve_cmd_mod,
+        "resolve_workflow_patterns",
+        lambda *_args, **_kwargs: pytest.fail(
+            "strategy work must use state resolution"
+        ),
+    )
+
+    def resolve_state_backed_item(resolve_args: argparse.Namespace) -> None:
+        delegated.append(resolve_args)
+        state_mod.resolve_issues(
+            state,
+            strategy_id,
+            resolve_args.status,
+            resolve_args.note,
+            attestation=resolve_args.attest,
+        )
+
+    monkeypatch.setattr(
+        override_resolve_cmd_mod, "cmd_resolve", resolve_state_backed_item
+    )
+
+    override_resolve_cmd_mod.cmd_plan_resolve(
+        argparse.Namespace(
+            patterns=[strategy_id],
+            attest="I have actually completed the owner-boundary migration and am not gaming the score.",
+            note="Completed the owner-boundary migration and verified its affected callers.",
+            confirm=False,
+            force_resolve=False,
+            state=None,
+            lang=None,
+            path=".",
+            exclude=None,
+        )
+    )
+
+    assert delegated[0].patterns == [strategy_id]
+    assert state["work_items"][strategy_id]["status"] == "fixed"
 
 
 def test_override_resolve_cmd_handles_synthetic_only_resolution(
@@ -725,8 +786,8 @@ def test_override_skip_helpers_and_commands(monkeypatch, capsys) -> None:
     )
     monkeypatch.setattr(
         override_skip_mod.state_mod,
-        "resolve_issues",
-        lambda _state, fid, _status: [fid],
+        "resolve_issue_ids",
+        lambda _state, issue_ids, _status: issue_ids,
     )
     monkeypatch.setattr(override_skip_mod, "append_log_entry", lambda *_a, **_k: None)
     monkeypatch.setattr(
@@ -841,8 +902,8 @@ def test_cmd_plan_unskip_reconciles_with_reopened_state(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         override_skip_mod.state_mod,
-        "resolve_issues",
-        lambda _state, fid, _status: [fid],
+        "resolve_issue_ids",
+        lambda _state, issue_ids, _status: issue_ids,
     )
     monkeypatch.setattr(
         override_skip_mod, "invalidate_postflight_scan", lambda *_a, **_k: True
@@ -904,8 +965,8 @@ def test_cmd_plan_backlog_reconciles_after_invalidation(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         override_skip_mod.state_mod,
-        "resolve_issues",
-        lambda _state, fid, _status: [fid],
+        "resolve_issue_ids",
+        lambda _state, issue_ids, _status: issue_ids,
     )
     monkeypatch.setattr(override_skip_mod, "append_log_entry", lambda *_a, **_k: None)
     monkeypatch.setattr(
@@ -1047,3 +1108,41 @@ def test_validate_skip_requirements_accepts_i_have_actually_attestation() -> Non
         ),
         note="Reviewed and intentionally accepted for now.",
     )
+
+
+@pytest.mark.parametrize("inventory_key", ["work_items", "issues"])
+@pytest.mark.parametrize("kind", ["temporary", "permanent", "false_positive"])
+def test_plan_skip_cluster_preserves_resolved_history(monkeypatch, inventory_key, kind):
+    import desloppify.app.commands.plan.shared.patterns as patterns_mod
+    inventory = {
+        key: {"id": key, "status": status, "detector": "unused", "file": "src/example.cpp", "summary": key}
+        for key, status in [("fixed-item", "fixed"), ("auto-item", "auto_resolved"),
+                            ("open-item", "open"), ("deferred-item", "deferred")]
+    }
+    state = {inventory_key: inventory, "scan_count": 2}
+    members = [*inventory, "synthetic-plan-item"]
+    plan = {"queue_order": members[:], "clusters": {"mixed-cluster": {"issue_ids": members[:]}}}
+    monkeypatch.setattr(override_skip_mod, "command_runtime", lambda _: SimpleNamespace(state=state, state_path=None))
+    monkeypatch.setattr(override_skip_mod, "require_issue_inventory", lambda _: True)
+    monkeypatch.setattr(override_skip_mod, "load_plan", lambda _path=None: plan)
+    monkeypatch.setattr(patterns_mod, "_collect_queue_ids", lambda *_: set(members))
+    monkeypatch.setattr(override_skip_mod, "_validate_temporary_skip_confirmation", lambda **_: True)
+    monkeypatch.setattr(override_skip_mod, "_validate_skip_requirements", lambda **_: True)
+    calls = []
+    monkeypatch.setattr(override_skip_mod, "_apply_state_skip_resolution",
+                        lambda **kwargs: calls.append(("state", kwargs["issue_ids"])))
+    def skip(_plan, ids, **_kwargs):
+        calls.append(("plan", ids))
+        return len(ids)
+    monkeypatch.setattr(override_skip_mod, "skip_items", skip)
+    monkeypatch.setattr(override_skip_mod, "append_log_entry", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(override_skip_mod, "invalidate_postflight_scan", lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(override_skip_mod, "_save_skip_plan_state", lambda **_: None)
+    override_skip_mod.cmd_plan_skip(argparse.Namespace(
+        patterns=["mixed-cluster"], reason="reviewed", confirm=True, review_after=1,
+        permanent=kind == "permanent", false_positive=kind == "false_positive",
+        note="reviewed", attest="I have actually reviewed these and am not gaming the score"))
+    expected = ["open-item", "deferred-item", "synthetic-plan-item"]
+    assert calls == [("state", expected), ("plan", expected)]
+    assert inventory["fixed-item"]["status"] == "fixed"
+    assert inventory["auto-item"]["status"] == "auto_resolved"

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import pytest
+
 from desloppify.engine._plan.refresh_lifecycle import carry_forward_subjective_review
+from desloppify.engine._work_queue.core import QueueBuildOptions
+from desloppify.engine._work_queue.core import build_work_queue as _build_work_queue
 from desloppify.engine.planning.queue_policy import (
     build_backlog_queue,
     build_execution_queue,
 )
-from desloppify.engine._work_queue.core import QueueBuildOptions
-from desloppify.engine._work_queue.core import build_work_queue as _build_work_queue
 
 
 def build_work_queue(state, **kwargs):
@@ -42,6 +44,24 @@ def _state(issues: list[dict], *, dimension_scores: dict | None = None) -> dict:
         "issues": {f["id"]: f for f in issues},
         "dimension_scores": dimension_scores or {},
     }
+
+
+def test_triage_stage_count_includes_only_open_review_work_items():
+    from desloppify.engine._work_queue.synthetic import build_triage_stage_items
+
+    state = _state(
+        [
+            _issue("review::a", detector="review"),
+            _issue("review::b", detector="concerns"),
+            _issue("smells::src/a.py::x", detector="smells"),
+            _issue("unused::src/b.py::y", detector="unused"),
+        ]
+    )
+
+    items = build_triage_stage_items({"queue_order": ["triage::observe"]}, state)
+
+    assert [item["id"] for item in items] == ["triage::observe"]
+    assert items[0]["detail"]["total_review_issues"] == 2
 
 
 # ── Cluster collapse ─────────────────────────────────────
@@ -85,6 +105,67 @@ def test_collapse_clusters_preserves_order():
     assert result[1]["kind"] == "cluster"
     assert result[1]["id"] == "auto/unused"
     assert len(result) == 2  # other + cluster
+
+
+def test_manual_clusters_follow_member_order_instead_of_creation_order():
+    from desloppify.engine._work_queue.plan_order import collapse_clusters
+
+    plan = {
+        "queue_order": ["strategy::classify", "target", "a1", "b1", "a2", "b2"],
+        "clusters": {
+            "later": {"auto": False, "issue_ids": ["b1", "b2"]},
+            "earlier": {"auto": False, "issue_ids": ["a1", "a2"]},
+        },
+    }
+    items = [
+        {"id": fid, "kind": "issue", "detector": "review", "detail": {}}
+        for fid in ["strategy::classify", "target", "a1", "b1", "a2", "b2"]
+    ]
+
+    result = collapse_clusters(items, plan)
+
+    # With items in queue order, manual clusters collapse at their first
+    # live member's position: ``earlier`` precedes ``later`` despite the
+    # cluster map's creation order.
+    assert [item["id"] for item in result] == [
+        "strategy::classify", "target", "earlier", "later",
+    ]
+    assert [item["id"] for item in result[2]["members"]] == ["a1", "a2"]
+    assert [item["id"] for item in result[3]["members"]] == ["b1", "b2"]
+
+
+def test_collapse_manual_clusters_respects_explicit_queue_order():
+    """Manual cluster display follows member order, not cluster-map insertion order."""
+    from desloppify.engine._work_queue.plan_order import collapse_clusters
+
+    plan = {
+        "queue_order": ["first-1", "first-2", "later-1", "later-2"],
+        "clusters": {
+            # Deliberately inserted first even though it was reordered behind
+            # ``first`` in the execution queue.
+            "later": {
+                "auto": False,
+                "issue_ids": ["later-1", "later-2"],
+                "description": "The later manual packet",
+            },
+            "first": {
+                "auto": False,
+                "issue_ids": ["first-1", "first-2"],
+                "description": "The first manual packet",
+            },
+        },
+    }
+    items = [
+        {"id": "later-1", "kind": "issue", "detector": "review", "detail": {}},
+        {"id": "first-1", "kind": "issue", "detector": "review", "detail": {}},
+        {"id": "later-2", "kind": "issue", "detector": "review", "detail": {}},
+        {"id": "first-2", "kind": "issue", "detector": "review", "detail": {}},
+        {"id": "other", "kind": "issue", "detector": "smells", "detail": {}},
+    ]
+
+    result = collapse_clusters(items, plan)
+
+    assert [item["id"] for item in result] == ["first", "later", "other"]
 
 
 # -- Plan-ordered subjective items surface despite objective backlog --------
@@ -380,8 +461,8 @@ def test_explicit_planned_issue_bypasses_standalone_threshold_filter():
     assert [item["id"] for item in queue["items"]] == ["facade::src/a.py"]
 
 
-def test_triaged_review_findings_stay_postflight_while_objective_work_remains():
-    """Completed triage should not mix review findings into execute."""
+def test_triaged_review_findings_hold_objective_work_in_backlog():
+    """Postflight review work must not leak queued objectives into execution."""
     from desloppify.engine._plan.schema import empty_plan
 
     state = _state(
@@ -409,12 +490,25 @@ def test_triaged_review_findings_stay_postflight_while_objective_work_remains():
         state,
         options=QueueBuildOptions(
             count=None,
-            include_subjective=False,
+            include_subjective=True,
             plan=plan,
         ),
     )
-    ids = [item["id"] for item in queue["items"]]
-    assert ids == ["smells::src/a.py::x"]
+    assert [item["id"] for item in queue["items"]] == [
+        "review::src/a.py::naming"
+    ]
+
+    backlog = build_backlog_queue(
+        state,
+        options=QueueBuildOptions(
+            count=None,
+            include_subjective=True,
+            plan=plan,
+        ),
+    )
+    assert [item["id"] for item in backlog["items"]] == [
+        "smells::src/a.py::x"
+    ]
 
 
 def test_postflight_assessment_precedes_review_findings():
@@ -528,6 +622,94 @@ def test_backlog_queue_excludes_execution_objective_items():
     assert "smells::src/a.py::planned" not in ids
     assert "smells::src/b.py::unplanned" in ids
     assert "workflow::run-scan" not in ids
+
+
+def test_backlog_queue_deduplicates_mechanical_triage_findings():
+    """A mechanical finding shared with triage appears once in the backlog."""
+    from desloppify.engine._plan.schema import empty_plan
+    from desloppify.engine._state.issue_semantics import is_triage_finding
+
+    finding = _issue(
+        "dict_keys::src/a.py::phantom_read::payload::missing",
+        detector="dict_keys",
+        tier=2,
+        confidence="high",
+    )
+    assert is_triage_finding(finding)
+
+    state = _state([finding])
+    plan = empty_plan()
+    # A stale plan puts the snapshot in scan mode, where the finding belongs
+    # in backlog through both the objective and triage partitions.
+    plan["queue_order"] = ["missing::planned"]
+    plan["plan_start_scores"] = {"strict": 80.0}
+    plan["refresh_state"] = {"lifecycle_phase": "execute"}
+
+    queue = build_backlog_queue(
+        state,
+        options=QueueBuildOptions(
+            count=None,
+            include_subjective=False,
+            plan=plan,
+        ),
+    )
+
+    ids = [item["id"] for item in queue["items"]]
+    assert ids == [finding["id"]]
+
+
+def test_policy_queues_honor_configured_subjective_threshold():
+    """All plan queue views use the configured strict target, not 100.0."""
+    from desloppify.engine._plan.schema import empty_plan
+
+    state = _state(
+        [],
+        dimension_scores={
+            "Init coupling": {
+                "score": 91.0,
+                "strict": 91.0,
+                "failing": 0,
+                "tier": 4,
+                "detectors": {
+                    "subjective_assessment": {
+                        "dimension_key": "initialization_coupling",
+                        "placeholder": False,
+                    },
+                },
+            },
+            "Dep health": {
+                "score": 94.0,
+                "strict": 94.0,
+                "failing": 0,
+                "tier": 4,
+                "detectors": {
+                    "subjective_assessment": {
+                        "dimension_key": "dependency_health",
+                        "placeholder": False,
+                    },
+                },
+            },
+        },
+    )
+    state["config"] = {"target_strict_score": 85}
+    state["subjective_assessments"] = {
+        "initialization_coupling": {"score": 91.0, "needs_review_refresh": True},
+        "dependency_health": {"score": 94.0, "needs_review_refresh": True},
+    }
+    plan = empty_plan()
+    plan["plan_start_scores"] = {"strict": 81.2}
+    plan["refresh_state"] = {
+        "lifecycle_phase": "plan",
+        "postflight_scan_completed_at_scan_count": 1,
+        "subjective_review_completed_at_scan_count": 1,
+    }
+    options = QueueBuildOptions(count=None, include_subjective=True, plan=plan)
+
+    execution = build_execution_queue(state, options=options)
+    backlog = build_backlog_queue(state, options=options)
+
+    assert execution["items"] == []
+    assert backlog["items"] == []
 
 
 def test_unplanned_objective_items_dont_block_postflight():
@@ -919,3 +1101,35 @@ def test_force_rescan_carry_forward_keeps_below_target_review_suppressed() -> No
         "workflow::communicate-score",
         "workflow::create-plan",
     ]
+
+
+def test_completed_triage_keeps_unplanned_mechanical_items_in_backlog():
+    """Triage eligibility must not turn objective backlog into review execution."""
+    from desloppify.engine._plan.schema import empty_plan
+    from desloppify.engine._work_queue.snapshot import _review_issue_items
+
+    planned = _issue("smells::src/a.py::planned")
+    unplanned = _issue("smells::src/b.py::unplanned")
+    review = _issue("review::src/a.py::naming", detector="review")
+    concern = _issue("concerns::src/a.py::boundary", detector="concerns")
+    items = [planned, unplanned, review, concern]
+    assert [item["id"] for item in _review_issue_items(items)] == [
+        review["id"], concern["id"],
+    ]
+
+    state = _state(items)
+    plan = empty_plan()
+    plan["plan_start_scores"] = {"strict": 80.0}
+    plan["queue_order"] = [planned["id"], review["id"], concern["id"]]
+    plan["epic_triage_meta"] = {
+        "triaged_ids": [item["id"] for item in items],
+        "last_completed_at": "2026-03-13T00:00:00+00:00",
+    }
+    plan["refresh_state"] = {"lifecycle_phase": "execute"}
+    options = QueueBuildOptions(count=None, include_subjective=False, plan=plan)
+    execution = build_execution_queue(state, options=options)
+    backlog = build_backlog_queue(state, options=options)
+    assert unplanned["id"] not in {item["id"] for item in execution["items"]}
+    assert planned["id"] in {item["id"] for item in execution["items"]}
+    assert unplanned["id"] in {item["id"] for item in backlog["items"]}
+    assert state["issues"][unplanned["id"]]["status"] == "open"

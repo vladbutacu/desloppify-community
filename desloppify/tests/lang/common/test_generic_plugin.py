@@ -11,6 +11,18 @@ from unittest.mock import patch
 
 import pytest
 
+from desloppify.languages._framework.generic_parts.parsers import (
+    ToolParserError,
+    parse_phpstan,
+)
+from desloppify.languages._framework.generic_parts.tool_factories import make_detect_fn
+from desloppify.languages._framework.generic_parts.tool_runner import (
+    resolve_command_argv,
+    run_tool_result,
+)
+from desloppify.languages._framework.generic_parts.tool_spec import (
+    normalize_tool_specs,
+)
 from desloppify.languages._framework.generic_support.core import (
     generic_lang,
     make_file_finder,
@@ -20,16 +32,8 @@ from desloppify.languages._framework.generic_support.core import (
     parse_gnu,
     parse_golangci,
     parse_json,
+    parse_ktlint,
     parse_rubocop,
-)
-from desloppify.languages._framework.generic_parts.tool_factories import make_detect_fn
-from desloppify.languages._framework.generic_parts.parsers import ToolParserError, parse_phpstan
-from desloppify.languages._framework.generic_parts.tool_runner import (
-    resolve_command_argv,
-    run_tool_result,
-)
-from desloppify.languages._framework.generic_parts.tool_spec import (
-    normalize_tool_specs,
 )
 
 
@@ -232,6 +236,62 @@ class TestParseEslint:
     def test_invalid_json(self):
         with pytest.raises(ToolParserError):
             parse_eslint("not json", Path("."))
+
+
+class TestParseKtlint:
+    def test_extracts_errors_with_rule_suffix(self):
+        payload = [
+            {
+                "file": "src/main/Foo.kt",
+                "errors": [
+                    {
+                        "line": 10,
+                        "column": 5,
+                        "message": "Newline expected",
+                        "rule": "standard:class-signature",
+                    }
+                ],
+            }
+        ]
+        entries = parse_ktlint(json.dumps(payload), Path("."))
+        # PR #778 moved the rule out of the message into `detail` and the id.
+        assert entries == [
+            {
+                "file": "src/main/Foo.kt",
+                "line": 10,
+                "message": "Newline expected",
+                "id": "ktlint_violation::standard:class-signature::10:5",
+                "detail": {"rule": "standard:class-signature", "column": 5},
+            }
+        ]
+
+    def test_handles_multiple_files_and_errors(self):
+        payload = [
+            {"file": "a.kt", "errors": [{"line": 1, "column": 1, "message": "m1", "rule": "r1"}]},
+            {
+                "file": "b.kt",
+                "errors": [
+                    {"line": 2, "column": 3, "message": "m2", "rule": "r2"},
+                    {"line": 3, "column": 5, "message": "m3", "rule": "r3"},
+                ],
+            },
+        ]
+        entries = parse_ktlint(json.dumps(payload), Path("."))
+        assert len(entries) == 3
+        assert entries[0]["file"] == "a.kt"
+        assert entries[1]["file"] == "b.kt" and entries[1]["line"] == 2
+        assert entries[2]["line"] == 3
+
+    def test_file_with_no_errors_yields_nothing(self):
+        payload = [{"file": "clean.kt", "errors": []}]
+        assert parse_ktlint(json.dumps(payload), Path(".")) == []
+
+    def test_empty_array(self):
+        assert parse_ktlint("[]", Path(".")) == []
+
+    def test_invalid_json(self):
+        with pytest.raises(ToolParserError):
+            parse_ktlint("not json", Path("."))
 
 
 class TestParsePhpstan:
@@ -473,7 +533,7 @@ class TestMakeToolPhase:
         if os.name == "nt":
             assert argv == ["cmd.exe", "/d", "/s", "/c", "echo ok | cat"]
         else:
-            assert argv == ["/bin/sh", "-lc", "echo ok | cat"]
+            assert argv == ["/bin/sh", "-c", "echo ok | cat"]
 
 
     def test_resolve_command_argv_windows_backslash_path_preserved(self):
@@ -502,8 +562,8 @@ class TestToolSpecNormalization:
 @pytest.mark.usefixtures("_cleanup_registry")
 class TestGenericLang:
     def test_registers_and_resolves(self):
-        from desloppify.languages._framework.registry import state as registry_state
         from desloppify.languages._framework.base.types import LangConfig
+        from desloppify.languages._framework.registry import state as registry_state
 
         cfg = generic_lang(
             name="test_generic_lang_1",
@@ -777,3 +837,38 @@ class TestDynamicRegistration:
         assert name in DETECTOR_TOOLS
         assert DETECTOR_TOOLS[name]["guidance"] == "auto refresh test"
         unregister_detector(name)
+
+
+def test_tool_phase_drops_findings_in_excluded_paths(monkeypatch, tmp_path):
+    """External linters read their own config, so excluded paths must be filtered."""
+    import subprocess
+
+    from desloppify.base.discovery import source as source_mod
+    from desloppify.languages._framework.generic_parts import (
+        tool_factories as tool_factories_mod,
+    )
+    from desloppify.languages._framework.generic_parts import (
+        tool_runner as tool_runner_mod,
+    )
+
+    output = "\n".join(
+        [
+            "vendor/dep/thing.luau:1:1: warning[x]: vendored noise",
+            "src/Real.luau:2:1: warning[x]: a real finding",
+        ]
+    )
+
+    def fake_run(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 0, stdout=output, stderr="")
+
+    monkeypatch.setattr(tool_runner_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        tool_factories_mod, "get_exclusions", lambda: ("vendor",), raising=False
+    )
+    monkeypatch.setattr(source_mod, "get_exclusions", lambda **_: ("vendor",))
+
+    phase = tool_factories_mod.make_tool_phase("lint", "lint .", "gnu", "lint_id", 2)
+    issues, _potential = phase.run(tmp_path, SimpleNamespace())
+
+    files = {issue["file"] for issue in issues}
+    assert files == {"src/Real.luau"}

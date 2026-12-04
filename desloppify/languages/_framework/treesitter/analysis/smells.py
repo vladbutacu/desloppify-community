@@ -40,7 +40,7 @@ _BLOCK_NODE_TYPES = frozenset({
 
 # Node types to ignore when checking if a block is "empty".
 _IGNORABLE_NODE_TYPES = frozenset({
-    "comment", "{", "}", ":", "pass_statement", "do", "end",
+    "comment", "{", "}", ":", ";", "pass_statement", "do", "end",
     "catch", "rescue", "except", "finally",
 })
 
@@ -92,6 +92,20 @@ def _is_empty_handler(catch_node) -> bool:
             body = child
             break
 
+    if body is None and catch_node.type == "catch_clause":
+        # Dart's try_statement keeps a catch_clause and its block as adjacent
+        # siblings instead of nesting the block in catch_clause.
+        parent = getattr(catch_node, "parent", None)
+        if parent is not None and parent.type == "try_statement":
+            sibling = catch_node.next_named_sibling
+            while sibling is not None and sibling.type in _IGNORABLE_NODE_TYPES:
+                sibling = sibling.next_named_sibling
+            # Missing or unexpected bodies are incomplete syntax, not proof
+            # that the handler is empty.
+            if sibling is None or sibling.type not in _BLOCK_NODE_TYPES:
+                return False
+            body = sibling
+
     if body is None:
         # Some grammars inline the body as direct children of the catch clause.
         # Check if the catch node itself has only ignorable children.
@@ -125,7 +139,13 @@ _TERMINATOR_TYPES = frozenset({
     "continue_statement", "continue",
     "throw_statement", "throw_expression",
     "raise_statement",
-    "yield_statement",  # Not strictly terminating, but often last in generators
+})
+
+# Declarations that are hoisted over the surrounding statement sequence, so they
+# stay reachable even when they follow a terminator. C# local functions are the
+# common case: `return result; void Check(...) { ... }` is idiomatic, not dead code.
+_HOISTED_DECLARATION_TYPES = frozenset({
+    "local_function_statement",
 })
 
 # Node types whose children form a statement sequence.
@@ -173,7 +193,12 @@ def detect_unreachable_code(
 
 
 def _check_sequence_for_unreachable(block_node, filepath: str, entries: list[dict]):
-    """Check a statement sequence for code after terminators."""
+    """Check a statement sequence for code after terminators.
+
+    ERROR nodes are skipped: where the parser lost sync the tree no longer
+    describes the real control flow, so anything after a terminator there is a
+    parse artifact rather than dead code.
+    """
     children = block_node.children
     saw_terminator = False
     terminator_type = ""
@@ -190,7 +215,7 @@ def _check_sequence_for_unreachable(block_node, filepath: str, entries: list[dic
                 "else", "elif", "catch_clause", "except_clause",
                 "finally_clause", "case_clause", "default_clause",
                 "rescue",
-            ):
+            ) and child.type not in _HOISTED_DECLARATION_TYPES and child.type != "ERROR":
                 entries.append({
                     "file": filepath,
                     "line": child.start_point[0] + 1,
@@ -199,9 +224,36 @@ def _check_sequence_for_unreachable(block_node, filepath: str, entries: list[dic
             # Only flag the first unreachable node per terminator.
             saw_terminator = False
 
-        if child.type in _TERMINATOR_TYPES:
+        terminal = _terminator_type(child)
+        if terminal is not None:
             saw_terminator = True
-            terminator_type = child.type
+            terminator_type = terminal
+
+
+def _terminator_type(node) -> str | None:
+    """Return the terminating statement type, including wrapped Dart throws."""
+    if node.type in _TERMINATOR_TYPES:
+        return node.type
+
+    # C# yield return suspends an iterator and resumes at the next statement;
+    # only yield break terminates it. Other languages' yields also resume.
+    if node.type == "yield_statement" and any(
+        token.type == "break" for token in node.children
+    ):
+        return "yield_statement"
+
+    # Dart parses a block-bodied `throw value;` as an expression_statement
+    # containing throw_expression. Do not descend into larger expressions:
+    # a conditional expression containing `throw` does not terminate every
+    # path through the expression.
+    if node.type == "expression_statement":
+        meaningful = [
+            child for child in node.children
+            if child.type not in _IGNORABLE_NODE_TYPES
+        ]
+        if len(meaningful) == 1 and meaningful[0].type == "throw_expression":
+            return "throw_expression"
+    return None
 
 
 __all__ = [

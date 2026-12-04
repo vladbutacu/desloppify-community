@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import builtins
+import json
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 import desloppify.languages._framework.treesitter.imports.graph as graph_mod
 import desloppify.languages._framework.treesitter.imports.normalize as normalize_mod
@@ -21,7 +23,7 @@ class FakeNode:
         type_: str,
         *,
         text: str = "",
-        children: list["FakeNode"] | None = None,
+        children: list[FakeNode] | None = None,
         start_byte: int = 0,
         end_byte: int = 0,
     ) -> None:
@@ -60,7 +62,7 @@ def test_graph_helpers_build_internal_edges_and_builder(monkeypatch, tmp_path: P
     monkeypatch.setattr(graph_mod, "_unwrap_node", lambda node: node)
 
     spec = SimpleNamespace(
-        grammar="php",
+        grammar="fixture",
         import_query="imports",
         resolve_import=lambda text, *_a: (
             str(dep_file.relative_to(tmp_path)) if text == "App\\Thing" else "/outside/file.php"
@@ -80,6 +82,248 @@ def test_graph_helpers_build_internal_edges_and_builder(monkeypatch, tmp_path: P
         SimpleNamespace(import_query=None, resolve_import=None),
         file_list,
     ) == {}
+
+
+def test_graph_records_framework_files_as_importers(
+    monkeypatch, tmp_path: Path, set_project_root
+) -> None:
+    """``.astro``/``.svelte``/``.vue`` files contribute importer edges to the
+    host-language graph without becoming graph nodes themselves.
+
+    Regression for a class of false positives that used to flag every JS
+    module imported only from an Astro page/component as orphaned.
+    """
+    del set_project_root  # PROJECT_ROOT scoped to tmp_path via fixture
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    target = src_dir / "config.js"
+    target.write_text("export const X = 1;\n", encoding="utf-8")
+
+    astro = src_dir / "Page.astro"
+    astro.write_text(
+        "---\nimport { X } from './config';\n---\n<html>{X}</html>\n",
+        encoding="utf-8",
+    )
+    svelte = src_dir / "Widget.svelte"
+    svelte.write_text(
+        "<script>\nimport { X } from './config';\n</script>\n<div>{X}</div>\n",
+        encoding="utf-8",
+    )
+
+    # Stub the tree-sitter pass so .js files alone produce no edges — the
+    # importer edges in this test must come from the framework-file pass.
+    monkeypatch.setattr(graph_mod, "_get_parser", lambda _grammar: ("parser", "language"))
+    monkeypatch.setattr(graph_mod, "_make_query", lambda _language, source: source)
+    monkeypatch.setattr(graph_mod, "get_or_parse_tree", lambda *_a, **_k: None)
+
+    target_abs = str(target.resolve())
+
+    def fake_resolve(text: str, _source_file: str, _scan_path: str) -> str | None:
+        return target_abs if text == "./config" else None
+
+    spec = SimpleNamespace(
+        grammar="javascript",
+        import_query="imports",
+        resolve_import=fake_resolve,
+    )
+    file_list = [target_abs]
+
+    graph = graph_mod.ts_build_dep_graph(
+        tmp_path,
+        spec,
+        file_list,
+        framework_extensions=(".astro", ".svelte"),
+    )
+
+    # Importer ids follow the framework finder's frame (project-root
+    # relative), matching the graph's preserved key frame.
+    astro_id = str(astro.relative_to(tmp_path))
+    svelte_id = str(svelte.relative_to(tmp_path))
+    assert astro_id in graph[target_abs]["importers"]
+    assert svelte_id in graph[target_abs]["importers"]
+    assert graph[target_abs]["importer_count"] == 2
+    # Framework files themselves are not graph nodes — they must not show
+    # up in orphan or coupling reports.
+    assert astro_id not in graph
+    assert svelte_id not in graph
+
+
+def test_graph_framework_pass_is_opt_in(
+    monkeypatch, tmp_path: Path, set_project_root
+) -> None:
+    """Without ``framework_extensions``, framework files are ignored entirely."""
+    del set_project_root
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    target = src_dir / "config.js"
+    target.write_text("export const X = 1;\n", encoding="utf-8")
+
+    astro = src_dir / "Page.astro"
+    astro.write_text(
+        "---\nimport { X } from './config';\n---\n<html />\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(graph_mod, "_get_parser", lambda _grammar: ("parser", "language"))
+    monkeypatch.setattr(graph_mod, "_make_query", lambda _language, source: source)
+    monkeypatch.setattr(graph_mod, "get_or_parse_tree", lambda *_a, **_k: None)
+
+    spec = SimpleNamespace(
+        grammar="javascript",
+        import_query="imports",
+        resolve_import=lambda *_a, **_k: str(target.resolve()),
+    )
+    target_abs = str(target.resolve())
+
+    graph = graph_mod.ts_build_dep_graph(tmp_path, spec, [target_abs])
+    assert graph[target_abs]["importer_count"] == 0
+
+
+def _make_fw_test_setup(monkeypatch, tmp_path: Path):
+    """Build a minimal JS target file + stubbed tree-sitter pass.
+
+    Returns ``(target_abs, src_dir, spec)`` for tests that want to drive
+    ``ts_build_dep_graph``'s framework pass without exercising the host
+    language's tree-sitter pipeline.
+    """
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    target = src_dir / "config.js"
+    target.write_text("export const X = 1;\n", encoding="utf-8")
+
+    monkeypatch.setattr(graph_mod, "_get_parser", lambda _grammar: ("parser", "language"))
+    monkeypatch.setattr(graph_mod, "_make_query", lambda _language, source: source)
+    monkeypatch.setattr(graph_mod, "get_or_parse_tree", lambda *_a, **_k: None)
+
+    target_abs = str(target.resolve())
+
+    def fake_resolve(text: str, _source_file: str, _scan_path: str) -> str | None:
+        return target_abs if text == "./config" else None
+
+    spec = SimpleNamespace(
+        grammar="javascript",
+        import_query="imports",
+        resolve_import=fake_resolve,
+    )
+    return target_abs, src_dir, spec
+
+
+def test_framework_pass_ignores_commented_imports(
+    monkeypatch, tmp_path: Path, set_project_root
+) -> None:
+    """Commented-out imports (``//``, ``/* */``, ``<!-- -->``) must not create
+    importer edges — they're the orphan detector's primary false-positive mode.
+    """
+    del set_project_root
+
+    target_abs, src_dir, spec = _make_fw_test_setup(monkeypatch, tmp_path)
+
+    (src_dir / "JsLine.astro").write_text(
+        "---\n// import { X } from './config';\n---\n<html />\n",
+        encoding="utf-8",
+    )
+    (src_dir / "JsBlock.astro").write_text(
+        "---\n/* import { X } from './config'; */\n---\n<html />\n",
+        encoding="utf-8",
+    )
+    (src_dir / "HtmlComment.vue").write_text(
+        "<template><!-- import { X } from './config' --></template>\n",
+        encoding="utf-8",
+    )
+
+    graph = graph_mod.ts_build_dep_graph(
+        tmp_path,
+        spec,
+        [target_abs],
+        framework_extensions=(".astro", ".vue"),
+    )
+
+    assert graph[target_abs]["importer_count"] == 0
+
+
+def test_framework_pass_supports_vue_and_type_imports(
+    monkeypatch, tmp_path: Path, set_project_root
+) -> None:
+    """Vue ``<script>`` blocks and ``import type`` qualifiers both contribute edges.
+
+    ``.vue`` was in the default framework tuple from day one but only ``.astro``
+    and ``.svelte`` had test coverage. Type-only imports are common in TS-backed
+    framework projects and must not be dropped by the regex extractor.
+    """
+    del set_project_root
+
+    target_abs, src_dir, spec = _make_fw_test_setup(monkeypatch, tmp_path)
+
+    vue = src_dir / "Widget.vue"
+    vue.write_text(
+        "<script setup lang=\"ts\">\n"
+        "import { X } from './config';\n"
+        "</script>\n"
+        "<template><div>{{ X }}</div></template>\n",
+        encoding="utf-8",
+    )
+    type_only = src_dir / "Types.astro"
+    type_only.write_text(
+        "---\nimport type { X } from './config';\n---\n<html />\n",
+        encoding="utf-8",
+    )
+
+    graph = graph_mod.ts_build_dep_graph(
+        tmp_path,
+        spec,
+        [target_abs],
+        framework_extensions=(".astro", ".vue"),
+    )
+
+    # Importer ids follow the framework finder's frame (project-root
+    # relative), matching the graph's preserved key frame.
+    vue_id = str(vue.relative_to(tmp_path))
+    type_only_id = str(type_only.relative_to(tmp_path))
+    assert vue_id in graph[target_abs]["importers"]
+    assert type_only_id in graph[target_abs]["importers"]
+    assert graph[target_abs]["importer_count"] == 2
+
+
+def test_framework_file_finder_honors_caller_supplied_exclusions(
+    monkeypatch, tmp_path: Path, set_project_root
+) -> None:
+    """When ``framework_file_finder`` is provided, only the files it returns
+    contribute importer edges — proving exclude-aware finders can suppress
+    framework files in user-excluded directories (e.g. ``examples/``).
+    """
+    del set_project_root
+
+    target_abs, src_dir, spec = _make_fw_test_setup(monkeypatch, tmp_path)
+
+    included = src_dir / "Real.astro"
+    included.write_text(
+        "---\nimport { X } from './config';\n---\n<html />\n",
+        encoding="utf-8",
+    )
+    excluded_dir = tmp_path / "examples"
+    excluded_dir.mkdir()
+    excluded = excluded_dir / "Demo.astro"
+    excluded.write_text(
+        "---\nimport { X } from './config';\n---\n<html />\n",
+        encoding="utf-8",
+    )
+
+    def fw_finder(_path: Path) -> list[str]:
+        return [str(included)]
+
+    graph = graph_mod.ts_build_dep_graph(
+        tmp_path,
+        spec,
+        [target_abs],
+        framework_extensions=(".astro",),
+        framework_file_finder=fw_finder,
+    )
+
+    assert graph[target_abs]["importer_count"] == 1
+    assert str(included.resolve()) in graph[target_abs]["importers"]
+    assert str(excluded.resolve()) not in graph[target_abs]["importers"]
 
 
 def test_import_normalize_helpers_strip_comments_and_log_lines() -> None:
@@ -317,3 +561,114 @@ def test_script_import_cache_reset_invalidates_php_lookup_state(tmp_path: Path) 
     scripts_mod.reset_script_import_caches(str(tmp_path))
 
     assert scripts_mod.resolve_php_import("User", "", str(tmp_path)) == str(second_file)
+
+
+def test_dep_graph_matches_edges_across_relative_and_absolute_paths(tmp_path, monkeypatch):
+    """A resolver may return an absolute path while file_list is cwd-relative."""
+    import os
+
+    from desloppify.languages._framework.treesitter import LUAU_SPEC
+    from desloppify.languages._framework.treesitter.imports.graph import (
+        ts_build_dep_graph,
+    )
+    from desloppify.languages._framework.treesitter.imports.resolvers_scripts import (
+        reset_luau_import_caches,
+    )
+
+    pytest.importorskip("tree_sitter_language_pack")
+    reset_luau_import_caches()
+
+    (tmp_path / "Types.luau").write_text("return {}\n", encoding="utf-8")
+    (tmp_path / "Handler.luau").write_text(
+        'local Types = require("./Types")\nreturn Types\n', encoding="utf-8"
+    )
+
+    # Drive the graph from a different cwd with relative file paths, the shape
+    # the language file finders actually produce.
+    monkeypatch.chdir(tmp_path.parent)
+    rel = [
+        os.path.join(tmp_path.name, "Types.luau"),
+        os.path.join(tmp_path.name, "Handler.luau"),
+    ]
+    graph = ts_build_dep_graph(tmp_path, LUAU_SPEC, rel)
+
+    handler = os.path.join(tmp_path.name, "Handler.luau")
+    types = os.path.join(tmp_path.name, "Types.luau")
+    assert graph[handler]["imports"] == {types}
+    assert graph[types]["importers"] == {handler}
+    reset_luau_import_caches()
+
+
+def test_dep_graph_ignores_self_import(tmp_path, monkeypatch):
+    """A module that requires its own path must not become its own importer."""
+    from desloppify.languages._framework.treesitter import LUAU_SPEC
+    from desloppify.languages._framework.treesitter.imports.graph import (
+        ts_build_dep_graph,
+    )
+    from desloppify.languages._framework.treesitter.imports.resolvers_scripts import (
+        reset_luau_import_caches,
+    )
+
+    pytest.importorskip("tree_sitter_language_pack")
+    reset_luau_import_caches()
+
+    module = tmp_path / "Loop.luau"
+    module.write_text('require("./Loop")\nreturn {}\n', encoding="utf-8")
+    graph = ts_build_dep_graph(tmp_path, LUAU_SPEC, [str(module)])
+
+    assert graph[str(module)]["imports"] == set()
+    assert graph[str(module)]["importers"] == set()
+    reset_luau_import_caches()
+
+
+def test_graph_edges_survive_a_relative_file_list(monkeypatch, tmp_path: Path) -> None:
+    """Regression (#696): edges were dropped when ``file_list`` held relative paths.
+
+    On backlog-landing the caller-frame contract (27f2662a) covers the same
+    defect: the graph is built in an absolutized coordinate system and
+    relabeled to the caller's keys at the end, so relative file lists keep
+    their spelling while edges survive.
+    """
+    import os
+
+    source_file = tmp_path / "src" / "main.js"
+    dep_file = tmp_path / "src" / "support.js"
+    source_file.parent.mkdir(parents=True)
+    source_file.write_text("import './support.js';\n", encoding="utf-8")
+    dep_file.write_text("export const x = 1;\n", encoding="utf-8")
+
+    monkeypatch.chdir(tmp_path)
+    file_list = ["src/main.js", "src/support.js"]
+
+    monkeypatch.setattr(graph_mod, "_get_parser", lambda _grammar: ("parser", "language"))
+    monkeypatch.setattr(graph_mod, "_make_query", lambda _language, source: source)
+    monkeypatch.setattr(
+        graph_mod,
+        "get_or_parse_tree",
+        lambda filepath, *_a, **_k: (b"", SimpleNamespace(root_node=filepath)),
+    )
+    # The builder hands tree parsing absolutized paths (caller-frame contract),
+    # so match query results on the basename.
+    main_match = [(0, {"path": FakeNode("string", text="'./support.js'")})]
+    monkeypatch.setattr(
+        graph_mod,
+        "_run_query",
+        lambda _query, root: main_match if str(root).endswith("main.js") else [],
+    )
+    monkeypatch.setattr(graph_mod, "_unwrap_node", lambda node: node)
+
+    spec = SimpleNamespace(
+        grammar="javascript",
+        import_query="imports",
+        # What resolve_js_import actually does: join onto the source file's
+        # directory, in whatever space the source file was given in.
+        resolve_import=lambda text, source, _scan: os.path.normpath(
+            os.path.join(os.path.dirname(source), text)
+        ),
+    )
+
+    graph = graph_mod.ts_build_dep_graph(tmp_path, spec, file_list)
+
+    assert graph["src/main.js"]["imports"] == {"src/support.js"}
+    assert graph["src/support.js"]["importers"] == {"src/main.js"}
+    assert graph["src/support.js"]["importer_count"] == 1

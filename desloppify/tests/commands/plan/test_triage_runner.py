@@ -6,9 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from desloppify.app.commands.plan.triage.validation.core import (
-    _validate_reflect_issue_accounting,
-)
 from desloppify.app.commands.plan.triage.runner import codex_runner
 from desloppify.app.commands.plan.triage.runner.orchestrator_codex_pipeline_execution import (
     build_reflect_repair_prompt,
@@ -19,10 +16,17 @@ from desloppify.app.commands.plan.triage.runner.stage_validation import (
     validate_completion,
     validate_stage,
 )
+from desloppify.app.commands.plan.triage.validation.core import (
+    _validate_reflect_issue_accounting,
+)
 from desloppify.engine._plan.triage.prompt import TriageInput
 
 
-def _make_triage_input(n_issues: int = 5) -> TriageInput:
+def _make_triage_input(
+    n_issues: int = 5,
+    *,
+    with_auto_cluster: bool = False,
+) -> TriageInput:
     """Create a minimal TriageInput for testing."""
     issues = {}
     for i in range(n_issues):
@@ -34,9 +38,28 @@ def _make_triage_input(n_issues: int = 5) -> TriageInput:
             "summary": f"Issue {i} summary",
             "detail": {"dimension": f"dim_{i % 3}", "suggestion": "Fix it"},
         }
+    objective_backlog_issues = {}
+    auto_clusters = {}
+    if with_auto_cluster:
+        objective_backlog_issues = {
+            "unused::src/legacy.py::dead": {
+                "detector": "unused",
+                "summary": "Unused legacy export",
+                "file": "src/legacy.py",
+                "confidence": "high",
+            }
+        }
+        auto_clusters = {
+            "auto/unused-imports": {
+                "auto": True,
+                "issue_ids": ["unused::src/legacy.py::dead"],
+                "description": "Remove the unused legacy export",
+            }
+        }
     return TriageInput(
         review_issues=issues,
-        objective_backlog_issues={},
+        objective_backlog_issues=objective_backlog_issues,
+        auto_clusters=auto_clusters,
         existing_clusters={},
         dimension_scores={"dim_0": {"score": 70, "strict": 65, "failing": 2}},
         new_since_last=set(),
@@ -69,6 +92,28 @@ def test_build_reflect_prompt_includes_prior(tmp_path: Path) -> None:
     assert "## Coverage Ledger Template" in prompt
     assert "-> TODO" in prompt
     assert "exactly once" in prompt
+
+
+def test_staged_prompts_omit_legacy_auto_cluster_decision_contract(tmp_path: Path) -> None:
+    si = _make_triage_input(with_auto_cluster=True)
+
+    observe_prompt = build_stage_prompt("observe", si, {}, repo_root=tmp_path)
+    reflect_prompt = build_stage_prompt(
+        "reflect",
+        si,
+        {"observe": "My observation report about themes and root causes."},
+        repo_root=tmp_path,
+    )
+
+    for prompt in (observe_prompt, reflect_prompt):
+        assert "## Auto-cluster candidates (1 items: 1 in 1 auto-clusters, 0 unclustered)" in prompt
+        assert "### Auto-clusters" in prompt
+        assert "- auto/unused-imports (1 items)" in prompt
+        assert "`auto_cluster_decisions`" not in prompt
+        assert "defer (keep in backlog" not in prompt
+        assert "### Auto-clusters (decision required for each)" not in prompt
+
+    assert "supersede" in reflect_prompt
 
 
 def test_build_stage_prompt_places_prior_reports_before_issue_data(tmp_path: Path) -> None:
@@ -338,6 +383,84 @@ def test_build_enrich_prompt(tmp_path: Path) -> None:
     assert "exist on disk" in prompt
 
 
+def test_build_enrich_prompt_scopes_frozen_triage_to_current_clusters(tmp_path: Path) -> None:
+    """A generic Codex enrich prompt must not expand into historical clusters."""
+    si = _make_triage_input()
+    prior = {"observe": "obs", "reflect": "ref", "organize": "org"}
+    plan = _plan_with_stages(organize={"report": "organized"})
+    plan["epic_triage_meta"]["active_triage_issue_ids"] = ["review::current::issue"]
+    plan["clusters"] = {
+        "current": {
+            "issue_ids": ["review::current::issue"],
+            "description": "current triage work",
+            "action_steps": [],
+        },
+        "historical": {
+            "issue_ids": ["review::historical::issue"],
+            "description": "finished historical work",
+            "action_steps": [],
+        },
+    }
+    state = {
+        "issues": {
+            "review::current::issue": {"status": "open", "detector": "review"},
+            "review::historical::issue": {"status": "open", "detector": "review"},
+        }
+    }
+
+    prompt = build_stage_prompt(
+        "enrich",
+        si,
+        prior,
+        repo_root=tmp_path,
+        mode="output_only",
+        plan=plan,
+        state=state,
+    )
+
+    assert "## Active Enrich Scope (frozen triage session)" in prompt
+    assert "- `current`" in prompt
+    assert "`historical`" not in prompt
+    assert "Mutate ONLY the named active clusters" in prompt
+    assert "global/historical context" in prompt
+
+
+def test_build_enrich_prompt_does_not_fall_back_to_historical_when_scope_is_stale(
+    tmp_path: Path,
+) -> None:
+    """A frozen but fully stale session must not turn into a global enrich run."""
+    si = _make_triage_input()
+    prior = {"observe": "obs", "reflect": "ref", "organize": "org"}
+    plan = _plan_with_stages(organize={"report": "organized"})
+    plan["epic_triage_meta"]["active_triage_issue_ids"] = ["review::stale::issue"]
+    plan["clusters"] = {
+        "historical": {
+            "issue_ids": ["review::historical::issue"],
+            "description": "still-open historical work",
+            "action_steps": [],
+        }
+    }
+    state = {
+        "issues": {
+            "review::stale::issue": {"status": "closed", "detector": "review"},
+            "review::historical::issue": {"status": "open", "detector": "review"},
+        }
+    }
+
+    prompt = build_stage_prompt(
+        "enrich",
+        si,
+        prior,
+        repo_root=tmp_path,
+        mode="output_only",
+        plan=plan,
+        state=state,
+    )
+
+    assert "No live manual clusters match the frozen triage issues" in prompt
+    assert "- `historical`" not in prompt
+
+
 def test_build_organize_prompt_output_only_omits_mutating_cli_instructions(tmp_path: Path) -> None:
     si = _make_triage_input()
     prior = {"observe": "obs", "reflect": "ref"}
@@ -535,6 +658,45 @@ def test_validate_enrich_ignores_out_of_scope_clusters_for_frozen_triage(tmp_pat
             "review::legacy::issue": {"status": "open", "detector": "review"},
         }
     }
+    ok, msg = validate_stage("enrich", plan, state, tmp_path)
+    assert ok, msg
+
+
+def test_validate_enrich_ignores_closed_member_of_frozen_triage(tmp_path: Path) -> None:
+    """A closed frozen finding must not revive its old cluster for validation."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "current.ts").write_text("export {}")
+    plan = _plan_with_stages(enrich={"report": "x" * 150})
+    plan["epic_triage_meta"]["active_triage_issue_ids"] = [
+        "review::current::issue",
+        "review::closed::issue",
+    ]
+    plan["clusters"] = {
+        "current": {
+            "issue_ids": ["review::current::issue"],
+            "description": "current batch",
+            "action_steps": [
+                {
+                    "title": "fix current",
+                    "detail": "Update src/current.ts to simplify the active path and remove duplication. " + "x" * 30,
+                    "effort": "small",
+                    "issue_refs": ["review::current::issue"],
+                }
+            ],
+        },
+        "closed-legacy": {
+            "issue_ids": ["review::closed::issue"],
+            "description": "old batch",
+            "action_steps": [{"title": "stale empty step"}],
+        },
+    }
+    state = {
+        "issues": {
+            "review::current::issue": {"status": "open", "detector": "review"},
+            "review::closed::issue": {"status": "closed", "detector": "review"},
+        }
+    }
+
     ok, msg = validate_stage("enrich", plan, state, tmp_path)
     assert ok, msg
 
@@ -867,6 +1029,35 @@ def test_validate_completion_ignores_out_of_scope_clusters_for_frozen_triage(tmp
 def test_validate_stage_organize_allows_zero_issue_noop(tmp_path: Path) -> None:
     plan = _plan_with_stages(organize={"report": "x" * 150})
     ok, msg = validate_stage("organize", plan, {"issues": {}}, tmp_path, triage_input=_make_triage_input(0))
+    assert ok
+    assert msg == ""
+
+
+def test_validate_stage_enrich_ignores_legacy_clusters_for_empty_frozen_scope(
+    tmp_path: Path,
+) -> None:
+    plan = _plan_with_stages(enrich={"report": "x" * 150})
+    plan["epic_triage_meta"]["active_triage_issue_ids"] = []
+    plan["clusters"] = {
+        "legacy": {
+            "issue_ids": ["review::legacy"],
+            "action_steps": [{"title": "underspecified legacy step"}],
+        },
+    }
+    state = {
+        "issues": {
+            "review::legacy": {"status": "open", "detector": "review"},
+        },
+    }
+
+    ok, msg = validate_stage(
+        "enrich",
+        plan,
+        state,
+        tmp_path,
+        triage_input=_make_triage_input(0),
+    )
+
     assert ok
     assert msg == ""
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess  # nosec B404
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,8 @@ from desloppify.languages._framework.generic_parts.tool_runner import (
     run_tool_result,
 )
 from desloppify.languages._framework.generic_parts.tool_spec import ToolSpec
+from desloppify.base.discovery.file_paths import matches_exclusion
+from desloppify.base.discovery.source import DEFAULT_EXCLUSIONS, get_exclusions
 from desloppify.engine._state.filtering import make_issue
 
 
@@ -57,6 +60,40 @@ def _record_tool_failure_coverage(
             coverage_warnings.append(dict(record))
 
 
+def _drop_excluded_entries(
+    entries: list[dict[str, Any]], run_path: Path
+) -> list[dict[str, Any]]:
+    """Drop tool findings for paths the scan excludes.
+
+    External linters read their own config, not desloppify's, so running one at
+    the project root reports on vendored and excluded directories the user has
+    asked the scan to ignore. Those findings are not actionable and, in a
+    project with a large vendor tree, can outnumber real ones several times
+    over — so they are filtered on the way in rather than scored.
+    """
+    exclusions = tuple(get_exclusions()) + tuple(DEFAULT_EXCLUSIONS)
+    if not exclusions:
+        return entries
+
+    kept: list[dict[str, Any]] = []
+    for entry in entries:
+        raw = str(entry.get("file") or "")
+        if not raw:
+            kept.append(entry)
+            continue
+        candidate = Path(raw)
+        if candidate.is_absolute():
+            try:
+                candidate = candidate.relative_to(run_path)
+            except ValueError:
+                kept.append(entry)
+                continue
+        rel_path = candidate.as_posix()
+        if not any(matches_exclusion(rel_path, pat) for pat in exclusions if pat):
+            kept.append(entry)
+    return kept
+
+
 def make_tool_phase(
     label: str,
     cmd: str,
@@ -81,7 +118,7 @@ def make_tool_phase(
                 result=run_result,
             )
             return [], {}
-        entries = list(run_result.entries)
+        entries = _drop_excluded_entries(list(run_result.entries), run_path)
         meta = run_result.meta if isinstance(run_result.meta, dict) else {}
         meta_potential = meta.get("potential")
         potential = meta_potential if isinstance(meta_potential, int) else 0
@@ -143,9 +180,10 @@ def make_generic_fixer(
     fix_cmd = tool["fix_cmd"]
     if fix_cmd is None:
         raise ValueError("make_generic_fixer requires tool['fix_cmd'] to be provided")
+    parser = PARSERS[tool["fmt"]]
     detect = make_detect_fn(
         tool["cmd"],
-        PARSERS[tool["fmt"]],
+        parser,
         run_subprocess=run_subprocess,
     )
 
@@ -156,8 +194,16 @@ def make_generic_fixer(
         **kwargs: Any,
     ) -> FixResult:
         del kwargs
-        if dry_run or not path:
-            return FixResult(entries=[{"file": e["file"], "line": e["line"]} for e in entries])
+        before = Counter(e["file"] for e in entries)
+        if dry_run:
+            return FixResult(
+                entries=[
+                    {"file": file, "fixed_count": count, "summary": _issue_count_label(count)}
+                    for file, count in before.items()
+                ]
+            )
+        if not path:
+            raise ValueError("generic fixers need the scan path to run their tool")
         runner = run_subprocess or subprocess.run
         try:
             runner(
@@ -170,11 +216,30 @@ def make_generic_fixer(
             )
         except (FileNotFoundError, subprocess.TimeoutExpired):
             return FixResult(entries=[], skip_reasons={"tool_unavailable": len(entries)})
-        remaining = detect(path)
-        fixed_count = max(0, len(entries) - len(remaining))
-        return FixResult(
-            entries=[{"file": e["file"], "fixed": True} for e in entries[:fixed_count]]
+        # The fix command's exit code is not a failure signal: formatters such as
+        # ktlint exit non-zero when violations they cannot fix remain. Re-run the
+        # check instead, and claim nothing when it cannot be read.
+        recheck = run_tool_result(tool["cmd"], path, parser, run_subprocess=run_subprocess)
+        if recheck.status == "error":
+            return FixResult(entries=[], skip_reasons={"recheck_failed": len(entries)})
+        after = Counter(e["file"] for e in recheck.entries)
+        rules_left = Counter(
+            (e["file"], _rule_of(_issue_name(e, smell_id))) for e in recheck.entries
         )
+        results = []
+        for file, count in before.items():
+            fixed_count = count - after[file]
+            if fixed_count > 0:
+                results.append(
+                    {
+                        "file": file,
+                        "fixed": True,
+                        "fixed_count": fixed_count,
+                        "summary": f"{fixed_count} fixed",
+                        "resolved": _resolved_names(entries, file, rules_left, smell_id),
+                    }
+                )
+        return FixResult(entries=results)
 
     return FixerConfig(
         label=f"Fix {tool['label']} issues",
@@ -183,7 +248,48 @@ def make_generic_fixer(
         detector=smell_id,
         verb="Fixed",
         dry_verb="Would fix",
+        takes_scan_path=True,
     )
+
+
+def _issue_name(entry: dict[str, Any], smell_id: str) -> str:
+    """The name part of the issue id, as make_tool_phase builds it."""
+    return str(entry.get("id") or f"{smell_id}::{entry['line']}")
+
+
+def _rule_of(name: str) -> str:
+    """An issue name without its trailing line/column parts (`rule::12::5` -> `rule`)."""
+    parts = name.split("::")
+    while len(parts) > 1 and parts[-1].isdigit():
+        parts.pop()
+    return "::".join(parts)
+
+
+def _resolved_names(
+    entries: list[dict[str, Any]],
+    file: str,
+    rules_left: Counter,
+    smell_id: str,
+) -> list[str]:
+    """Names of the file's issues the fix certainly removed.
+
+    Issue names carry line numbers, and a formatter moves lines, so a
+    violation that survives can come back under a different name. Only a
+    rule that no longer fires anywhere in the file proves its issues are
+    gone; issues of a rule that still fires stay open for the next scan.
+    """
+    names = []
+    for entry in entries:
+        if entry["file"] != file:
+            continue
+        name = _issue_name(entry, smell_id)
+        if rules_left[(file, _rule_of(name))] == 0:
+            names.append(name)
+    return names
+
+
+def _issue_count_label(count: int) -> str:
+    return f"{count} issue" if count == 1 else f"{count} issues"
 
 
 __all__ = [

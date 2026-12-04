@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from desloppify.base.output.terminal import colorize
 from desloppify.engine._plan.constants import is_synthetic_id
-from desloppify.engine._state.issue_semantics import is_review_work_item, is_triage_finding
+from desloppify.engine._state.issue_semantics import (
+    is_review_work_item,
+)
 from desloppify.engine.plan_triage import TRIAGE_IDS
 
 from ..review_coverage import (
@@ -58,12 +60,19 @@ def active_triage_issue_scope(
 ) -> set[str] | None:
     """Return the active triage issue scope, or None when no scope is frozen.
 
-    `None` means "do not scope" for legacy/non-triage flows.
-    An empty set means a frozen triage run exists but none of its issues are live.
+    `None` means "do not scope" for legacy/non-triage flows (missing or
+    malformed scope values, and scopes that only compute empty through live
+    filtering).  An empty set means an explicitly frozen-empty triage run.
     """
     frozen = active_triage_issue_ids(plan, state)
     if not frozen:
-        return None
+        # An explicitly empty frozen scope is a frozen-empty cycle; a missing
+        # or malformed scope value stays legacy/unscoped, and a scope that
+        # computes empty only through live filtering is not a frozen cycle.
+        raw_scope = (plan.get("epic_triage_meta", {}) or {}).get(
+            "active_triage_issue_ids"
+        )
+        return set() if isinstance(raw_scope, list) and not raw_scope else None
     if state is None:
         return frozen
     return live_active_triage_issue_ids(plan, state)
@@ -79,10 +88,11 @@ def scoped_manual_clusters_with_issues(
     names = manual_clusters_with_issues(plan)
     if scope is None:
         return names
+    # A frozen-empty cycle validates no historical manual clusters (#722):
+    # a completed triage run must not resurrect clusters outside its scope,
+    # even when their issues are still open in state.
     return [
-        name
-        for name in names
-        if set(cluster_issue_ids(clusters.get(name, {}))) & scope
+        name for name in names if set(cluster_issue_ids(clusters.get(name, {}))) & scope
     ]
 
 
@@ -113,26 +123,19 @@ def unenriched_clusters(
 
     Requirements:
     - Every cluster needs a description and at least one action_step.
-    - Small clusters (< 5 issues) need at least 1 action step per issue,
-      so each item has a concrete plan. Large clusters (>= 5) just need
-      steps overall (cluster-level plan is sufficient).
+    - An action step may cover multiple related issues. Step detail and issue
+      references are validated by the later enrich stage.
     """
     gaps: list[tuple[str, list[str]]] = []
     clusters = plan.get("clusters", {})
     for name in scoped_manual_clusters_with_issues(plan, state):
         cluster = clusters.get(name, {})
-        issue_ids = cluster_issue_ids(cluster)
         missing: list[str] = []
         if not cluster.get("description"):
             missing.append("description")
         steps = cluster.get("action_steps") or []
-        issue_count = len(issue_ids)
         if not steps:
             missing.append("action_steps")
-        elif issue_count < 5 and len(steps) < issue_count:
-            missing.append(
-                f"action_steps (have {len(steps)}, need >= {issue_count} for small cluster)"
-            )
         if missing:
             gaps.append((name, missing))
     return gaps
@@ -159,24 +162,28 @@ def unclustered_review_issues(plan: dict, state: dict | None = None) -> list[str
         # defects are covered by cluster-level backlog decisions, not
         # per-item ledger entries.
         review_ids = [
-            fid for fid, finding in (state.get("work_items") or state.get("issues", {})).items()
-            if finding.get("status") == "open"
-            and is_review_work_item(finding)
+            fid
+            for fid, finding in (
+                state.get("work_items") or state.get("issues", {})
+            ).items()
+            if finding.get("status") == "open" and is_review_work_item(finding)
         ]
-        frozen_ids = (plan.get("epic_triage_meta", {}) or {}).get("active_triage_issue_ids")
+        frozen_ids = (plan.get("epic_triage_meta", {}) or {}).get(
+            "active_triage_issue_ids"
+        )
         if isinstance(frozen_ids, list) and frozen_ids:
             frozen_id_set = live_active_triage_issue_ids(plan, state)
             review_ids = [fid for fid in review_ids if fid in frozen_id_set]
     else:
         review_ids = [
-            fid for fid in plan.get("queue_order", [])
+            fid
+            for fid in plan.get("queue_order", [])
             if not is_synthetic_id(fid)
             and (fid.startswith("review::") or fid.startswith("concerns::"))
         ]
 
     return [
-        fid for fid in review_ids
-        if fid not in clustered_ids and fid not in skipped_ids
+        fid for fid in review_ids if fid not in clustered_ids and fid not in skipped_ids
     ]
 
 

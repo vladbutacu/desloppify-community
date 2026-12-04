@@ -44,6 +44,10 @@ DETECTORS: dict[str, DetectorMeta] = {
         "auto_fix",
         "fix code smells — dead useEffect, empty if chains",
         fixers=("dead-useeffect", "empty-if-chain"),
+        fixer_detail_matches=(
+            ("dead-useeffect", "smell_id", "dead_useeffect"),
+            ("empty-if-chain", "smell_id", "empty_if_chain"),
+        ),
         needs_judgment=True,
         standalone_threshold="medium",
         tier=3,
@@ -205,10 +209,10 @@ DETECTORS: dict[str, DetectorMeta] = {
     ),
     "next_lint": DetectorMeta(
         "next_lint",
-        "next lint",
+        "Next.js lint",
         "Code quality",
         "manual_fix",
-        "run `next lint` and fix reported ESLint issues",
+        "run the configured Next.js lint command and fix reported issues",
         tier=2,
         marks_dims_stale=True,
         subjective_dimensions=("convention_outlier",),

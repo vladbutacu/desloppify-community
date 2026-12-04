@@ -17,9 +17,9 @@ from desloppify.languages._framework.base.lang_config_runtime import (
 from desloppify.languages._framework.base.types_shared import (
     BoundaryRule,
     CoverageStatus,
-    DetectorEntry,
     DetectorCoverageRecord,
     DetectorCoverageStatus,
+    DetectorEntry,
     FixerConfig,
     FixResult,
     LangSecurityResult,
@@ -36,6 +36,10 @@ if TYPE_CHECKING:
 DepGraphBuilder = Callable[[Path], dict[str, dict[str, Any]]]
 FunctionExtractor = Callable[[Path], list[FunctionInfo]]
 FileFinder = Callable[[Path], list[str]]
+
+
+class SignatureExtractionUnavailable(RuntimeError):
+    """A signature extractor cannot safely identify declarations this run."""
 
 
 @dataclass
@@ -69,6 +73,7 @@ class LangRuntimeContract(Protocol):
     review_low_value_pattern: object | None
     file_finder: FileFinder | None
     extract_functions: FunctionExtractor | None
+    extract_signature_functions: FunctionExtractor | None
     get_area: Callable[[str], str] | None
     build_dep_graph: DepGraphBuilder
     detect_lang_security_detailed: Callable[[list[str], FileZoneMap | None], LangSecurityResult]
@@ -78,6 +83,7 @@ class LangRuntimeContract(Protocol):
     large_threshold: int
     complexity_threshold: int
     props_threshold: int
+    test_roots: list[str]
 
     zone_map: FileZoneMap | None
     dep_graph: dict[str, dict[str, Any]] | None
@@ -88,6 +94,7 @@ class LangRuntimeContract(Protocol):
     subjective_assessments: dict[str, Any]
     detector_coverage: dict[str, DetectorCoverageRecord]
     coverage_warnings: list[DetectorCoverageRecord]
+    semantic_corrections: dict[str, dict[str, str]]
 
     def runtime_setting(self, key: str, default: Any = None) -> Any: ...
 
@@ -141,6 +148,7 @@ class LangConfig:
     large_threshold: int = 500
     complexity_threshold: int = 15
     props_threshold: int = 14
+    boilerplate_min_lines: int = 4
     default_scan_profile: str = "full"
 
     # Language-specific persisted settings and per-run runtime options.
@@ -170,6 +178,10 @@ class LangConfig:
 
     # Integration depth: "full" | "standard" | "shallow" | "minimal"
     integration_depth: str = "full"
+
+    # Optional declaration-only input for signature analysis. Other function
+    # consumers retain extract_functions and its callback/body semantics.
+    extract_signature_functions: FunctionExtractor | None = None
 
     _default_runtime_settings: dict[str, object] = field(
         default_factory=dict, init=False, repr=False
@@ -265,6 +277,7 @@ __all__ = [
     "FunctionExtractor",
     "LangConfig",
     "LangRuntimeContract",
+    "SignatureExtractionUnavailable",
     "LangSecurityResult",
     "LangValueSpec",
     "ScanCoverageRecord",

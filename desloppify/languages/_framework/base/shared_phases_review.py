@@ -11,23 +11,22 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
 from desloppify.base.discovery.file_paths import rel
 from desloppify.base.output.terminal import log
+from desloppify.engine._state.filtering import make_issue
 from desloppify.engine.detectors.dupes import detect_duplicates
 from desloppify.engine.detectors.jscpd_adapter import detect_with_jscpd
 from desloppify.engine.detectors.security.detector import (
     detect_security_issues as _detect_security_issues_default,
 )
 from desloppify.engine.detectors.test_coverage.detector import detect_test_coverage
-from desloppify.engine._state.filtering import make_issue
 from desloppify.engine.policy.zones import EXCLUDED_ZONES, filter_entries
 from desloppify.languages._framework.base.types import (
     DetectorCoverageStatus,
     DetectorEntry,
     LangRuntimeContract,
     LangSecurityResult,
+    SignatureExtractionUnavailable,
 )
 from desloppify.languages._framework.issue_factories import make_dupe_issues
 from desloppify.state_io import Issue
@@ -41,11 +40,13 @@ from .shared_phases_helpers import (
     _record_detector_coverage,
 )
 
+logger = logging.getLogger(__name__)
+
 # Compatibility export for language phase modules that still import the raw
 # security detector symbol from this module.
 detect_security_issues = _detect_security_issues_default
 
-_DETECTOR_CACHE_VERSION = 1
+_DETECTOR_CACHE_VERSION = 2
 _PREFETCH_ATTR = "_shared_review_prefetch_futures"
 _FUNCTION_CACHE_ATTR = "_shared_review_function_cache"
 _PREFETCH_BOILERPLATE_KEY = "boilerplate"
@@ -463,6 +464,12 @@ def phase_boilerplate_duplication(
     if entries is None:
         return [], {}
     entries = _filter_boilerplate_entries_by_zone(entries, lang.zone_map)
+    minimum_lines = max(1, int(getattr(lang, "boilerplate_min_lines", 4)))
+    entries = [
+        entry
+        for entry in entries
+        if int(entry.get("window_size", 0)) >= minimum_lines
+    ]
 
     issues: list[Issue] = []
     for entry in entries:
@@ -597,7 +604,10 @@ def phase_test_coverage(
     entries = filter_entries(zone_map, entries, "test_coverage")
 
     results = _entries_to_issues("test_coverage", entries, default_name="")
-    _log_phase_summary("test coverage", results, potential, "production files")
+    # ``potential`` is the LOC-weighted scoring denominator, not a file count.
+    # Label it accordingly so large projects do not appear to contain thousands
+    # more production files than discovery actually found.
+    _log_phase_summary("test coverage", results, potential, "weighted checks")
 
     return results, {"test_coverage": potential}
 
@@ -680,10 +690,30 @@ def phase_subjective_review(
 
 
 def phase_signature(path: Path, lang: LangRuntimeContract) -> tuple[list[Issue], dict[str, int]]:
-    """Shared phase runner: detect signature variance via lang.extract_functions."""
+    """Detect declaration variance without changing other function consumers."""
     from desloppify.engine.detectors.signature import detect_signature_variance
 
-    functions = _resolve_review_functions(path, lang)
+    signature_extractor = getattr(lang, "extract_signature_functions", None)
+    if signature_extractor is None:
+        functions = _resolve_review_functions(path, lang)
+    else:
+        try:
+            functions = signature_extractor(path)
+        except SignatureExtractionUnavailable as error:
+            _record_detector_coverage(
+                lang,
+                DetectorCoverageStatus(
+                    detector="signature",
+                    status="reduced",
+                    confidence=0.0,
+                    summary="Signature declarations could not be extracted safely.",
+                    impact="No signature conclusions were inferred from fallback function bodies.",
+                    remediation="Install the language parser and rerun the scan.",
+                    reason=str(error),
+                ),
+            )
+            log(f"         signature analysis unavailable: {error}")
+            return [], {}
 
     issues: list[Issue] = []
     potentials: dict[str, int] = {}

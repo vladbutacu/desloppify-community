@@ -26,6 +26,7 @@ from desloppify.languages._framework.generic_parts.parsers import (
     parse_gnu,
     parse_golangci,
     parse_json,
+    parse_ktlint,
     parse_rubocop,
 )
 from desloppify.languages._framework.generic_parts.tool_factories import (
@@ -97,6 +98,7 @@ def generic_lang(
     file_finder, extract_fn, dep_graph_fn, has_treesitter, ts_spec = _resolve_generic_extractors(
         path_extensions=extensions,
         opts=opts,
+        frameworks=frameworks,
     )
     phases = _build_generic_phases(
         tool_specs=tool_specs,
@@ -178,5 +180,6 @@ __all__ = [
     "parse_gnu",
     "parse_golangci",
     "parse_json",
+    "parse_ktlint",
     "parse_rubocop",
 ]

@@ -3,23 +3,29 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import defaultdict
+from functools import cache
 from pathlib import Path
 from typing import Any
 
 from desloppify.base.discovery.file_paths import rel, resolve_path
-from desloppify.base.search.grep import grep_files
-from desloppify.base.output.terminal import colorize, print_table
+from desloppify.base.discovery.paths import get_project_root
 from desloppify.base.discovery.source import (
     find_source_files,
     find_ts_and_tsx_files,
+    read_file_text,
 )
-from desloppify.base.discovery.paths import get_project_root
+from desloppify.base.output.terminal import colorize, print_table
+from desloppify.base.search.grep import grep_files
 from desloppify.engine.detectors.graph import (
     detect_cycles,
     finalize_graph,
     get_coupling_score,
+)
+from desloppify.languages._framework.frameworks.registry import (
+    framework_source_extensions,
 )
 from desloppify.languages.typescript.detectors.deps.resolve import (
     find_tsconfig_root as _find_tsconfig_root,
@@ -37,7 +43,17 @@ from desloppify.languages.typescript.detectors.deps.runtime import (
     ts_alias_resolver as _ts_alias_resolver,
 )
 
-_FRAMEWORK_EXTENSIONS = (".svelte", ".vue", ".astro")
+
+def _framework_extensions() -> tuple[str, ...]:
+    """Framework source extensions for the node ecosystem, registry-driven.
+
+    Resolved at call time so newly-registered specs (e.g. by tests via
+    ``register_framework_spec``) are picked up without module reload.
+    """
+    return framework_source_extensions(ecosystem="node")
+
+
+_IMPORT_HINT_RE = re.compile(r"""(?:\bfrom\s+['"]|\bimport\s+['"])""")
 _IMPORT_SPEC_RE = re.compile(
     r"""(?:from\s+|import\s+)(?:type\s+)?['"]([^'"]+)['"]"""
 )
@@ -47,6 +63,62 @@ _DENO_EXTERNAL_PREFIXES = ("http://", "https://", "npm:", "jsr:")
 def _extract_module_specifiers(line: str) -> list[str]:
     """Extract static import/export module specifiers from one source line."""
     return [match.group(1) for match in _IMPORT_SPEC_RE.finditer(line)]
+
+
+def _code_lines(content: str) -> list[str]:
+    """Return source lines with leading // and /* */ comments removed.
+
+    Only comments that start a line (after whitespace) are recognised. A
+    line can't start with a regex literal's `/*` or `//`, so this never
+    mistakes a regex like `/[/*]/` for a comment and drops later imports.
+    """
+    lines: list[str] = []
+    in_block = False
+    for line in content.splitlines():
+        rest = line
+        if in_block:
+            end = rest.find("*/")
+            if end == -1:
+                continue
+            rest = rest[end + 2 :]
+            in_block = False
+        while True:
+            stripped = rest.lstrip()
+            if stripped.startswith("//"):
+                rest = ""
+                break
+            if not stripped.startswith("/*"):
+                break
+            end = stripped.find("*/", 2)
+            if end == -1:
+                in_block = True
+                rest = ""
+                break
+            rest = stripped[end + 2 :]
+        if rest:
+            lines.append(rest)
+    return lines
+
+
+def _grep_imports_outside_comments(files: list[str]) -> list[tuple[str, str]]:
+    """Return (filepath, line) import hits, skipping commented-out lines.
+
+    Usage examples in JSDoc blocks (`* import { x } from "./y"`) are not real
+    edges and would otherwise create phantom import cycles.
+    """
+    project_root = get_project_root()
+    hits: list[tuple[str, str]] = []
+    for filepath in files:
+        abs_path = (
+            filepath if os.path.isabs(filepath) else str(project_root / filepath)
+        )
+        content = read_file_text(abs_path)
+        if content is None:
+            continue
+        for line in _code_lines(content):
+            if _IMPORT_HINT_RE.search(line):
+                hits.append((filepath, line))
+    return hits
 
 
 def build_dep_graph(
@@ -62,14 +134,20 @@ def build_dep_graph(
         lambda: {"imports": set(), "importers": set(), "external_imports": set()}
     )
     project_root = get_project_root()
-    tsconfig_root = _find_tsconfig_root(path, project_root)
-    tsconfig_paths = _load_tsconfig_paths(tsconfig_root)
+
+    @cache
+    def config_for_directory(directory: Path) -> tuple[Path, dict[str, str]]:
+        # A root scan can include packages with different meanings for the same
+        # alias. Resolve each import against its source's nearest config.
+        root = _find_tsconfig_root(directory, project_root)
+        return root, _load_tsconfig_paths(root)
 
     ts_files = find_ts_and_tsx_files(path)
-    hits = grep_files(r"""(?:\bfrom\s+['"]|\bimport\s+['"])""", ts_files)
+    hits = _grep_imports_outside_comments(ts_files)
 
-    for filepath, _lineno, content in hits:
+    for filepath, content in hits:
         source_resolved = resolve_path(filepath)
+        tsconfig_root, tsconfig_paths = config_for_directory(Path(source_resolved).parent)
         graph[source_resolved]  # ensure entry exists
         for module_path in _extract_module_specifiers(content):
             if module_path.startswith(_DENO_EXTERNAL_PREFIXES):
@@ -85,11 +163,12 @@ def build_dep_graph(
                 source_root=project_root,
             )
 
-    fw_files = find_source_files(path, list(_FRAMEWORK_EXTENSIONS))
+    fw_files = find_source_files(path, list(_framework_extensions()))
     if fw_files:
-        fw_hits = grep_files(r"""(?:\bfrom\s+['"]|\bimport\s+['"])""", fw_files)
+        fw_hits = grep_files(_IMPORT_HINT_RE.pattern, fw_files)
         for filepath, _lineno, content in fw_hits:
             source_resolved = resolve_path(filepath)
+            tsconfig_root, tsconfig_paths = config_for_directory(Path(source_resolved).parent)
             graph[source_resolved]  # ensure entry exists
             for module_path in _extract_module_specifiers(content):
                 if module_path.startswith(_DENO_EXTERNAL_PREFIXES):
@@ -215,7 +294,7 @@ def build_dynamic_import_targets(path: Path, extensions: list[str]) -> set[str]:
     return _build_dynamic_import_targets(
         path,
         extensions,
-        framework_extensions=_FRAMEWORK_EXTENSIONS,
+        framework_extensions=_framework_extensions(),
         grep_files_fn=grep_files,
         find_source_files_fn=find_source_files,
     )

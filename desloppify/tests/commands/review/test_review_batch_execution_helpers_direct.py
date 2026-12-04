@@ -228,6 +228,29 @@ def test_merge_and_finalize_helpers(tmp_path: Path, monkeypatch) -> None:
     assert any("run-finished" in line for line in logs)
 
 
+def test_enforce_import_coverage_allows_unrelated_dimension_gaps() -> None:
+    """A targeted review need only assess the dimensions it requested."""
+    results_mod.enforce_import_coverage(
+        missing_after_import=["naming_quality", "type_safety"],
+        packet_dimensions=["mid_level_elegance"],
+        allow_partial=False,
+        scan_path=".",
+        colorize_fn=lambda text, _tone=None: text,
+    )
+
+
+def test_enforce_import_coverage_blocks_missing_requested_dimension() -> None:
+    """A full packet still cannot import when one of its dimensions is absent."""
+    with pytest.raises(CommandError, match="incomplete selected-dimension coverage"):
+        results_mod.enforce_import_coverage(
+            missing_after_import=["type_safety"],
+            packet_dimensions=["mid_level_elegance", "type_safety"],
+            allow_partial=False,
+            scan_path=".",
+            colorize_fn=lambda text, _tone=None: text,
+        )
+
+
 def test_import_and_finalize_raises_when_followup_scan_fails(tmp_path: Path) -> None:
     merged_path = tmp_path / "merged.json"
     merged_path.write_text("{}")
@@ -249,7 +272,12 @@ def test_import_and_finalize_raises_when_followup_scan_fails(tmp_path: Path) -> 
         )
 
 
-def test_do_import_run_reuses_merge_result_boundary(tmp_path: Path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("scan_after_import", "dry_run"), [(False, True), (True, True), (True, False)]
+)
+def test_do_import_run_reuses_merge_result_boundary(
+    tmp_path: Path, monkeypatch, scan_after_import: bool, dry_run: bool
+) -> None:
     run_dir = tmp_path / "run"
     results_dir = run_dir / "results"
     results_dir.mkdir(parents=True)
@@ -307,22 +335,36 @@ def test_do_import_run_reuses_merge_result_boundary(tmp_path: Path, monkeypatch)
         lambda **kwargs: coverage_calls.append(kwargs),
     )
     monkeypatch.setattr(orchestrator_mod, "_do_import", lambda *_args, **_kwargs: None)
+    followup_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        orchestrator_mod,
+        "run_followup_scan",
+        lambda **kwargs: followup_calls.append(kwargs) or 0,
+    )
+    monkeypatch.setattr(orchestrator_mod, "_runtime_project_root", lambda: tmp_path)
+    state_file = tmp_path / ".desloppify/custom/state.json"
 
     orchestrator_mod.do_import_run(
         str(run_dir),
         state={},
         lang=SimpleNamespace(name="python"),
-        state_file=str(tmp_path / "state.json"),
+        state_file=str(state_file),
         config={},
         allow_partial=True,
-        scan_after_import=False,
-        dry_run=True,
+        scan_after_import=scan_after_import,
+        dry_run=dry_run,
     )
 
     assert len(merge_calls) == 1
     assert merge_calls[0]["merge_batch_results_fn"] is orchestrator_mod._merge_batch_results
     assert len(coverage_calls) == 1
     assert coverage_calls[0]["allow_partial"] is True
+    if scan_after_import and not dry_run:
+        assert len(followup_calls) == 1
+        assert followup_calls[0]["state_file"] == str(state_file)
+        assert followup_calls[0]["deps"].project_root == tmp_path
+    else:
+        assert followup_calls == []
 
 
 def test_do_import_run_recollects_batches_from_selected_indexes(tmp_path: Path, monkeypatch) -> None:

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Iterable
 
 __all__ = [
     "coerce_assessment_score",
     "match_issues",
+    "resolve_issue_ids",
     "resolve_issues",
 ]
 
@@ -117,9 +119,57 @@ def resolve_issues(
     status: str,
     note: str | None = None,
     attestation: str | None = None,
+    *,
+    reattribute_auto_resolved: bool = False,
 ) -> list[str]:
     """Set issue status for matches and return affected issue IDs."""
+    status_filter = (
+        "all"
+        if status == "open"
+        or (
+            status == "fixed"
+            and reattribute_auto_resolved
+            and bool(attestation)
+        )
+        else "open"
+    )
+    matches = match_issues(state, pattern, status_filter=status_filter)
+    return _resolve_matches(state, matches, status, note, attestation)
+
+
+def resolve_issue_ids(
+    state: StateModel,
+    issue_ids: Iterable[str],
+    status: str,
+    note: str | None = None,
+    attestation: str | None = None,
+) -> list[str]:
+    """Resolve exact IDs as one batch, recomputing statistics and validating once.
+
+    Unknown IDs, duplicates, suppressed issues, and ineligible current statuses
+    are ignored. Unlike ``resolve_issues``, IDs are never treated as patterns.
+    Affected IDs retain their input order.
+    """
     ensure_state_defaults(state)
+    issues = state["work_items"]
+    matches = [
+        issue
+        for issue_id in dict.fromkeys(issue_ids)
+        if (issue := issues.get(issue_id)) is not None
+        and not issue.get("suppressed")
+        and (status == "open" or issue["status"] == "open")
+    ]
+    return _resolve_matches(state, matches, status, note, attestation)
+
+
+def _resolve_matches(
+    state: StateModel,
+    matches: Iterable[dict],
+    status: str,
+    note: str | None,
+    attestation: str | None,
+) -> list[str]:
+    """Apply the shared resolution semantics and finalize a complete batch."""
     now = utc_now()
     resolved: list[str] = []
     resolved_issues: list[dict] = []
@@ -146,9 +196,10 @@ def resolve_issues(
             "detail": copy.deepcopy(original.get("detail", {})),
         }
 
-    status_filter = "all" if status == "open" else "open"
-    for issue in match_issues(state, pattern, status_filter=status_filter):
+    for issue in matches:
         previous_status = str(issue.get("status", "open")).strip() or "open"
+        if status == "fixed" and previous_status not in {"open", "auto_resolved"}:
+            continue
         if status == "open" and previous_status == "open":
             continue
 
@@ -180,6 +231,14 @@ def resolve_issues(
             reopen_attestation["previous_status"] = previous_status
             extra_updates["resolution_attestation"] = reopen_attestation
 
+        resolution_attestation = {
+            "kind": "manual",
+            "text": attestation,
+            "attested_at": now,
+            "scan_verified": False,
+        }
+        if previous_status == "auto_resolved":
+            resolution_attestation["previous_status"] = previous_status
         updates: dict[str, object] = {
             "status": status,
             "note": note,
@@ -187,12 +246,7 @@ def resolve_issues(
             "suppressed": False,
             "suppressed_at": None,
             "suppression_pattern": None,
-            "resolution_attestation": {
-                "kind": "manual",
-                "text": attestation,
-                "attested_at": now,
-                "scan_verified": False,
-            },
+            "resolution_attestation": resolution_attestation,
         }
         updates.update(extra_updates)
         issue.update(updates)

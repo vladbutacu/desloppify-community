@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from argparse import Namespace
 from pathlib import Path
 
 from desloppify.app.commands.review.runner_process_impl.attempts import (
@@ -16,11 +17,16 @@ from desloppify.app.commands.review.runner_process_impl.attempts import (
     resolve_retry_config,
     run_batch_attempt,
 )
-from desloppify.app.commands.review.runner_process_impl.io import extract_payload_from_log
+from desloppify.app.commands.review.runner_process_impl.io import (
+    extract_payload_from_log,
+)
 from desloppify.app.commands.review.runner_process_impl.types import (
     CodexBatchRunnerDeps,
     FollowupScanDeps,
 )
+from desloppify.app.commands.scan.preflight import scan_queue_preflight
+from desloppify.base.exception_sets import ScanQueueBlockedError
+from desloppify.base.runtime_state import RuntimeContext, runtime_scope
 
 _PROMPT_ARG_MAX_CHARS = 16_000
 
@@ -100,9 +106,9 @@ def codex_batch_command(*, prompt: str, repo_root: Path, output_file: Path) -> l
         "-s",
         sandbox,
         "-c",
-        'approval_policy="never"',
+        "approval_policy=never",
         "-c",
-        f'model_reasoning_effort="{effort}"',
+        f"model_reasoning_effort={effort}",
         "-o",
         str(output_file),
         "-" if _prompt_via_stdin(prompt) else prompt,
@@ -215,9 +221,26 @@ def run_followup_scan(
     lang_name: str,
     scan_path: str,
     deps: FollowupScanDeps,
+    state_file: str | Path | None = None,
     force_queue_bypass: bool = False,
 ) -> int:
-    """Run a follow-up scan and return a non-zero status when it fails."""
+    """Run an eligible follow-up scan, deferring unfinished queues normally."""
+    if not force_queue_bypass:
+        try:
+            with runtime_scope(RuntimeContext(project_root=deps.project_root)):
+                scan_queue_preflight(
+                    Namespace(command="scan", lang=lang_name, path=scan_path)
+                )
+        except ScanQueueBlockedError:
+            print(
+                deps.colorize_fn(
+                    "  Follow-up scan deferred until queued work is complete. "
+                    "Continue with `desloppify next`.",
+                    "dim",
+                )
+            )
+            return 0
+
     scan_cmd = [
         deps.python_executable,
         "-m",
@@ -228,6 +251,8 @@ def run_followup_scan(
         "--path",
         scan_path,
     ]
+    if state_file is not None:
+        scan_cmd.extend(["--state", str(Path(state_file).resolve())])
     if force_queue_bypass:
         followup_attest = (
             "I understand this is not the intended workflow and "

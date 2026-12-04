@@ -103,6 +103,14 @@ class LangRunStateAccessors:
         self.state.props_threshold_override = int(value)
 
     @property
+    def test_roots(self) -> list[str]:
+        return self.state.test_roots
+
+    @test_roots.setter
+    def test_roots(self, value: list[str]) -> None:
+        self.state.test_roots = value
+
+    @property
     def detector_coverage(self) -> dict[str, DetectorCoverageRecord]:
         return self.state.detector_coverage
 
@@ -117,6 +125,16 @@ class LangRunStateAccessors:
     @coverage_warnings.setter
     def coverage_warnings(self, value: list[DetectorCoverageRecord]) -> None:
         self.state.coverage_warnings = value
+
+    @property
+    def semantic_corrections(self) -> dict[str, dict[str, str]]:
+        """Detector-proven historical findings invalidated during this scan."""
+
+        return self.state.semantic_corrections
+
+    @semantic_corrections.setter
+    def semantic_corrections(self, value: dict[str, dict[str, str]]) -> None:
+        self.state.semantic_corrections = value
 
     @property
     def large_threshold(self) -> int:

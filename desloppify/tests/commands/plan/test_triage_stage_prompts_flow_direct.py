@@ -53,6 +53,11 @@ def test_stage_prompt_instruction_blocks_and_validation_requirements() -> None:
         text = prompts_validation_mod._validation_requirements(stage)
         assert text.startswith("## Validation Requirements")
 
+    organize_requirements = prompts_validation_mod._validation_requirements("organize")
+    assert "at least one action step" in organize_requirements
+    assert "Step count should be less than issue count" not in organize_requirements
+    assert "one step per file or logical change" in stage_prompts["ORGANIZE"]
+
 
 def test_sense_check_prompt_includes_shared_execution_constraints() -> None:
     prompt = prompts_instructions_mod._sense_check_instructions()
@@ -73,7 +78,15 @@ def test_observe_and_sense_prompt_builders_include_expected_context(tmp_path) ->
                 "title": "Naming issue",
                 "description": "rename to clear name",
                 "detail": {"dimension": "naming_quality", "file_path": "src/a.py"},
-            }
+            },
+            "review::.::holistic::naming_quality::task_param_bag": {
+                "title": "Holistic naming issue",
+                "description": "shared task parameter bag hides intent",
+                "detail": {
+                    "dimension": "naming_quality",
+                    "summary_hash": "1a2b3c4d",
+                },
+            },
         },
         repo_root=tmp_path,
     )
@@ -82,7 +95,8 @@ def test_observe_and_sense_prompt_builders_include_expected_context(tmp_path) ->
     assert "observe batch 1/2" in observe
     assert "naming_quality" in observe
     assert f"Repo root: {tmp_path}" in observe
-    assert "[review::s" not in observe  # hash prefix truncation is used
+    assert "[abcdef12]" in observe
+    assert "[1a2b3c4d]" in observe
     for required_field in ("- hash:", "verdict:", "verdict_reasoning:", "files_read:", "recommendation:"):
         assert required_field in observe
     assert "Do NOT run any `desloppify` commands" in observe
@@ -191,6 +205,56 @@ def test_run_stage_enrich_handles_no_queue_and_records_stage(tmp_path, capsys) -
     assert services.save_calls >= 2
 
 
+def test_enrich_activity_gate_ignores_out_of_scope_open_reviews() -> None:
+    """Only live findings from the frozen triage cycle require a post-organize update."""
+    plan = {"epic_triage_meta": {"active_triage_issue_ids": ["review::current"]}}
+    state = {
+        "issues": {
+            "review::current": {"status": "closed", "detector": "review"},
+            "review::legacy": {"status": "open", "detector": "review"},
+        }
+    }
+    stages = {"organize": {"timestamp": "2026-03-09T00:00:00+00:00"}}
+    deps = stage_flow_enrich_mod.EnrichStageDeps(
+        count_log_activity_since=lambda _plan, _timestamp: {},
+    )
+
+    assert stage_flow_enrich_mod._require_cluster_update_activity(
+        plan=plan,
+        state=state,
+        stages=stages,
+        attestation=None,
+        deps=deps,
+    )
+
+
+def test_sense_check_evidence_rejects_legacy_only_cluster_mentions() -> None:
+    """A sense-check report must mention a cluster from the current frozen cycle."""
+    plan = {
+        "epic_triage_meta": {"active_triage_issue_ids": ["review::current"]},
+        "clusters": {
+            "current-packet": {"issue_ids": ["review::current"]},
+            "legacy-packet": {"issue_ids": ["review::legacy"]},
+        },
+    }
+    state = {
+        "issues": {
+            "review::current": {"status": "open", "detector": "review"},
+            "review::legacy": {"status": "open", "detector": "review"},
+        }
+    }
+    report = "Verified src/review_source.py lines 1-20 while reviewing legacy-packet behavior."
+
+    blocking, advisory = stage_flow_sense_mod._sense_check_evidence_failures(
+        report,
+        plan=plan,
+        state=state,
+    )
+
+    assert [failure.code for failure in blocking] == ["no_cluster_mention"]
+    assert advisory == []
+
+
 def test_record_sense_stage_and_run_stage_sense_check(tmp_path, capsys, monkeypatch) -> None:
     stages: dict = {}
     monkeypatch.setattr(
@@ -247,3 +311,69 @@ def test_record_sense_stage_and_run_stage_sense_check(tmp_path, capsys, monkeypa
     assert "Sense-check stage recorded" in out
     assert "sense-check" in plan["epic_triage_meta"]["triage_stages"]
     assert services.save_calls >= 2
+
+
+def test_run_stage_enrich_ignores_legacy_clusters_for_empty_frozen_scope(
+    tmp_path,
+    capsys,
+) -> None:
+    plan = {
+        "epic_triage_meta": {
+            "active_triage_issue_ids": [],
+            "triage_stages": {
+                "organize": {"confirmed_at": "2026-03-09T00:00:00+00:00"},
+            },
+        },
+        "clusters": {
+            "legacy": {
+                "auto": False,
+                "issue_ids": ["review::legacy"],
+                "action_steps": [{"title": "underspecified legacy step"}],
+            },
+        },
+    }
+    services = _Services(plan=plan)
+
+    def _record_enrich(stages: dict, *, report: str, shallow_count: int, existing_stage, is_reuse):
+        stages["enrich"] = {"stage": "enrich", "report": report}
+        return []
+
+    stage_flow_enrich_mod.run_stage_enrich(
+        argparse.Namespace(report="x" * 120, attestation=None),
+        services=services,
+        deps=stage_flow_enrich_mod.EnrichStageDeps(
+            has_triage_in_queue=lambda _plan: True,
+            require_organize_stage_for_enrich=lambda _stages: True,
+            enrich_report_or_error=lambda report: report,
+            resolve_reusable_report=lambda report, _existing: (report, False),
+            record_enrich_stage=_record_enrich,
+            get_project_root=lambda: tmp_path,
+            print_user_message=lambda _msg: None,
+        ),
+    )
+
+    assert "Enrich stage recorded" in capsys.readouterr().out
+    assert "enrich" in plan["epic_triage_meta"]["triage_stages"]
+
+
+def test_sense_check_evidence_ignores_legacy_clusters_for_empty_frozen_scope() -> None:
+    plan = {
+        "epic_triage_meta": {"active_triage_issue_ids": []},
+        "clusters": {
+            "legacy": {"auto": False, "issue_ids": ["review::legacy"]},
+        },
+    }
+    state = {
+        "issues": {
+            "review::legacy": {"status": "open", "detector": "review"},
+        },
+    }
+
+    blocking, advisory = stage_flow_sense_mod._sense_check_evidence_failures(
+        "No active review issues require source or cluster evidence in this frozen cycle.",
+        plan=plan,
+        state=state,
+    )
+
+    assert blocking == []
+    assert advisory == []
