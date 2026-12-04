@@ -14,17 +14,17 @@ def subjective_at_target_dimensions(
     dim_scores: dict[str, Any] | None = None,
     *,
     target: float,
-    scorecard_subjective_entries_fn,
+    all_subjective_entries_fn,
     matches_target_score_fn,
 ) -> list[dict[str, Any]]:
-    """Return scorecard-aligned subjective rows that sit on the target threshold."""
+    """Return individual subjective assessments that sit on the target threshold."""
     state = state_or_dim_scores
     if dim_scores is None:
         dim_scores = state_or_dim_scores
         state = {"dimension_scores": dim_scores}
 
     rows: list[dict[str, Any]] = []
-    for entry in scorecard_subjective_entries_fn(state, dim_scores=dim_scores):
+    for entry in all_subjective_entries_fn(state, dim_scores=dim_scores):
         if entry.get("placeholder"):
             continue
         strict_val = float(entry.get("strict", entry.get("score", 100.0)))
@@ -51,7 +51,7 @@ def bind_scorecard_subjective_at_target(
             state_or_dim_scores,
             dim_scores,
             target=target,
-            scorecard_subjective_entries_fn=reporting_dimensions_mod.scorecard_subjective_entries,
+            all_subjective_entries_fn=reporting_dimensions_mod.all_subjective_entries,
             matches_target_score_fn=subjective_integrity_mod.matches_target_score,
         )
     )

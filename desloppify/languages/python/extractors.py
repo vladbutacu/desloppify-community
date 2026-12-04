@@ -14,79 +14,48 @@ from desloppify.engine.detectors.passthrough import (
 from desloppify.languages.python.extractors_classes import extract_py_classes
 from desloppify.languages.python.extractors_shared import (
     extract_py_params,
-    find_block_end,
     read_file,
 )
 
 
-def _find_signature_end(lines: list[str], start: int) -> int | None:
-    """Find the line where a function signature closes."""
-    for j in range(start, len(lines)):
-        lt = lines[j]
-        if ")" in lt and ":" in lt[lt.rindex(")") + 1 :]:
-            return j
-        if j > start and lt.strip().endswith(":"):
-            return j
-    return None
-
-
 def extract_py_functions(filepath: str) -> list[FunctionInfo]:
-    """Extract function bodies from a Python file using indentation-based boundaries."""
+    """Extract Python function bodies from syntactic declarations."""
     content = read_file(filepath)
     if content is None:
         return []
+    try:
+        tree = ast.parse(content, filename=filepath)
+    except SyntaxError:
+        return []
+
     lines = content.splitlines()
-    functions = []
-    fn_re = re.compile(r"^(\s*)(?:async\s+)?def\s+(\w+)\s*\(")
-    i = 0
-    while i < len(lines):
-        m = fn_re.match(lines[i])
-        if not m:
-            i += 1
+    declarations = sorted(
+        (node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))),
+        key=lambda node: node.lineno,
+    )
+    functions: list[FunctionInfo] = []
+    enclosing_end = 0
+    for node in declarations:
+        if node.lineno <= enclosing_end or node.end_lineno is None:
             continue
-        fn_indent = len(m.group(1))
-        name = m.group(2)
-        start_line = i
-        j = _find_signature_end(lines, i)
-        if j is None:
-            i += 1
-            continue
-
-        # Extract params from multi-line signature
-        sig_text = "\n".join(lines[start_line : j + 1])
-        if "(" not in sig_text or ")" not in sig_text:
-            i += 1
-            continue
-        open_paren = sig_text.index("(")
-        close_paren = sig_text.rindex(")")
-        param_str = sig_text[open_paren + 1 : close_paren]
-        params = extract_py_params(param_str)
-
-        # Find body extent: all lines indented past fn_indent, trim trailing blanks
-        block_end = find_block_end(lines, j + 1, fn_indent)
-        end_line = block_end
-        while end_line > j + 1 and not lines[end_line - 1].strip():
-            end_line -= 1
-        body = "\n".join(lines[start_line:end_line])
+        enclosing_end = node.end_lineno
+        body = "\n".join(lines[node.lineno - 1:enclosing_end])
         normalized = normalize_py_body(body)
-        if len(normalized.splitlines()) >= 3:
-            functions.append(
-                FunctionInfo(
-                    name=name,
-                    file=filepath,
-                    line=start_line + 1,
-                    end_line=end_line,
-                    loc=end_line - start_line,
-                    body=body,
-                    normalized=normalized,
-                    body_hash=hashlib.md5(
-                        normalized.encode(),
-                        usedforsecurity=False,
-                    ).hexdigest(),
-                    params=params,
-                )
+        if len(normalized.splitlines()) < 3:
+            continue
+        functions.append(
+            FunctionInfo(
+                name=node.name,
+                file=filepath,
+                line=node.lineno,
+                end_line=enclosing_end,
+                loc=enclosing_end - node.lineno + 1,
+                body=body,
+                normalized=normalized,
+                body_hash=hashlib.md5(normalized.encode(), usedforsecurity=False).hexdigest(),
+                params=_function_param_names(node),
             )
-        i = end_line
+        )
     return functions
 
 
@@ -126,7 +95,7 @@ def py_passthrough_pattern(name: str) -> str:
     return rf"\b{escaped}\s*=\s*{escaped}\b"
 
 
-def _function_param_names(node: ast.FunctionDef) -> list[str]:
+def _function_param_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
     """Return the explicit parameter names that count toward wrapper forwarding."""
 
     arguments = [

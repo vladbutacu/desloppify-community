@@ -52,6 +52,21 @@ def top_level_names(node) -> list[str]:
     return declaration_names(node)
 
 
+def _is_implicit_lambda_it(node: Any) -> bool:
+    if node_text(node) != "it":
+        return False
+    parent = node.parent
+    while parent is not None:
+        if parent.type == "lambda_literal":
+            declares_parameters = any(
+                child.type in {"lambda_parameters", "->"} for child in parent.children
+            )
+            if not declares_parameters:
+                return True
+        parent = parent.parent
+    return False
+
+
 @dataclass
 class KotlinFile:
     package: str = ""
@@ -105,8 +120,7 @@ def parse_kotlin_file(root: Any) -> KotlinFile:
                 for name in top_level_names(node):
                     facts.declarations[name] = node.type in _TYPE_DECLARATIONS
 
-    # Infer only bare type uses and constructor-shaped calls. A matching local
-    # declaration anywhere in this file suppresses inference: false negatives are
+    # Matching local declarations suppress inference: false negatives are
     # preferable to crediting a test for an unrelated, shadowed package symbol.
     for top in root.named_children:
         if top.type in {"package_header", "import_list"}:
@@ -119,6 +133,24 @@ def parse_kotlin_file(root: Any) -> KotlinFile:
                     facts.references.add(node_text(names[0]))
             elif node.type == "call_expression" and node.named_children:
                 callee = node.named_children[0]
-                if callee.type == "simple_identifier":
+                if callee.type == "simple_identifier" and not _is_implicit_lambda_it(
+                    callee
+                ):
                     facts.references.add(node_text(callee))
+            elif node.type == "simple_identifier":
+                if _is_implicit_lambda_it(node):
+                    continue
+                parent = node.parent
+                if parent is not None and parent.type == "navigation_suffix":
+                    continue
+                if parent is not None and parent.type == "value_argument":
+                    children = parent.named_children
+                    named_label = (
+                        children
+                        and children[0] == node
+                        and any(child.type == "=" for child in parent.children)
+                    )
+                    if named_label:
+                        continue
+                facts.references.add(node_text(node))
     return facts

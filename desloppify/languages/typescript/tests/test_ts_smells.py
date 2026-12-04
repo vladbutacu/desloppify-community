@@ -189,6 +189,87 @@ def test_detect_voided_symbol(tmp_path):
     assert voided["count"] == 2
 
 
+def test_function_prefixed_identifier_is_not_a_nested_function(tmp_path):
+    _write(
+        tmp_path,
+        "functionality.ts",
+        "export function summarize(functionality: number) {\n"
+        "  const increased = functionality + 1;\n"
+        "  return functionality + increased + functionality;\n"
+        "}\n",
+    )
+
+    entries, _ = detect_smells(tmp_path)
+
+    assert not any(entry["id"] in {"nested_closure", "stub_function"} for entry in entries)
+
+
+def test_braces_in_async_signatures_are_not_treated_as_function_bodies(tmp_path):
+    _write(
+        tmp_path,
+        "async.ts",
+        "export async function load(options = {}) {\n"
+        "  return await Promise.resolve(options);\n"
+        "}\n"
+        "export async function typed(options: { ready: boolean }) {\n"
+        "  return await Promise.resolve(options.ready);\n"
+        "}\n"
+        "export async function result(): Promise<{ ready: boolean }> {\n"
+        "  return await Promise.resolve({ ready: true });\n"
+        "}\n",
+    )
+
+    entries, _ = detect_smells(tmp_path)
+
+    assert not any(entry["id"] == "async_no_await" for entry in entries)
+
+
+def test_cyclomatic_complexity_ignores_nested_callback_branches(tmp_path):
+    handlers = []
+    for index in range(3):
+        branches = "\n".join(
+            f"    if (value === {branch}) return {branch};" for branch in range(5)
+        )
+        handlers.append(
+            f"  const action{index} = (value: number) => {{\n"
+            f"{branches}\n    return -1;\n  }};"
+        )
+    _write(
+        tmp_path,
+        "callbacks.ts",
+        "export function createActions() {\n"
+        + "\n".join(handlers)
+        + "\n  return [action0, action1, action2];\n}\n",
+    )
+
+    entries, _ = detect_smells(tmp_path)
+
+    assert not any(entry["id"] == "high_cyclomatic_complexity" for entry in entries)
+
+
+def test_cyclomatic_complexity_ignores_regex_quantifiers():
+    from desloppify.languages.typescript.detectors.smells.detector_core import (
+        _compute_ts_cyclomatic_complexity,
+    )
+
+    body = (
+        "const pattern = /a?b?c?d?e?f?g?h?i?j?k?l?m?n?o?p?/; "
+        "return pattern.test(value);"
+    )
+
+    assert _compute_ts_cyclomatic_complexity(body) == 1
+
+
+def test_cyclomatic_complexity_still_counts_real_operators_with_regex():
+    from desloppify.languages.typescript.detectors.smells.detector_core import (
+        _compute_ts_cyclomatic_complexity,
+    )
+
+    body = "const pattern = /a?b?/; return enabled ? pattern.test(value) || fallback : false;"
+
+    assert _compute_ts_cyclomatic_complexity(body) == 3
+
+
 def test_detect_css_monolith(tmp_path):
     """Detects very large stylesheet files."""
 

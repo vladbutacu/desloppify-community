@@ -311,14 +311,14 @@ def _iter_public_types(content: str) -> list[PublicTypeBlock]:
         body_end = _find_matching_brace(content, body_start)
         if body_end is None:
             continue
-        preamble = _preceding_metadata(content, match.start())
+        metadata = _preceding_metadata_blocks(content, match.start())
         blocks.append(
             PublicTypeBlock(
                 kind=match.group(1),
                 name=match.group(2),
                 line=_line_number(content, match.start()),
-                attrs=_preceding_attributes(content, match.start()),
-                preamble=preamble,
+                attrs="\n".join(block for block in metadata if block.startswith("#[")),
+                preamble="\n".join(metadata),
                 body=content[body_start + 1 : body_end],
             )
         )
@@ -398,11 +398,6 @@ def _receiver_from_signature(signature: str) -> str | None:
     return first or None
 
 
-def _starts_with_same_crate_import(statement: str, crate_name: str) -> bool:
-    normalized = statement.lstrip()
-    return normalized == crate_name or normalized.startswith(f"{crate_name}::")
-
-
 def _function_body_spans(content: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     for match in re.finditer(r"\bfn\s+[A-Za-z_]\w*\b", content):
@@ -470,31 +465,38 @@ def _find_matching_delimiter(text: str, start_index: int, opening: str, closing:
     return rust_tools._find_matching_delimiter(text, start_index, opening, closing)
 
 
-def _preceding_attributes(content: str, start: int) -> str:
-    return "\n".join(
-        line
-        for line in _preceding_metadata(content, start).splitlines()
-        if line.strip().startswith("#[")
-    )
-
-
 def _preceding_metadata(content: str, start: int) -> str:
-    lines = content[:start].splitlines()
-    attrs: list[str] = []
+    return "\n".join(_preceding_metadata_blocks(content, start))
+
+
+def _preceding_metadata_blocks(content: str, start: int) -> list[str]:
+    lines = [line.strip() for line in content[:start].splitlines()]
+    blocks: list[str] = []
     index = len(lines) - 1
     while index >= 0:
-        stripped = lines[index].strip()
-        if not stripped:
-            if attrs:
+        line = lines[index]
+        if not line:
+            if blocks:
                 break
             index -= 1
             continue
-        if stripped.startswith("#[") or stripped.startswith("///") or stripped.startswith("//!"):
-            attrs.append(stripped)
+        if line.startswith(("///", "//!")):
+            blocks.append(line)
             index -= 1
             continue
-        break
-    return "\n".join(reversed(attrs))
+        if not line.endswith("]"):
+            break
+        begin = index
+        while begin >= 0 and not lines[begin].startswith("#["):
+            begin -= 1
+        if begin < 0:
+            break
+        attribute = "\n".join(lines[begin:index + 1])
+        if _find_matching_delimiter(attribute, 1, "[", "]") != len(attribute) - 1:
+            break
+        blocks.append(attribute)
+        index = begin - 1
+    return list(reversed(blocks))
 
 
 def _optional_dependency_features(data: dict, section_name: str) -> set[str]:

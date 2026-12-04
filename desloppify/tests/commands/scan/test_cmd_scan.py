@@ -1,5 +1,6 @@
 """Tests for desloppify.app.commands.scan — scan helper functions."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -25,6 +26,7 @@ from desloppify.app.commands.scan.reporting.summary import (
     show_strict_target_progress,
 )
 from desloppify.base.exception_sets import CommandError
+from desloppify.base.runtime_state import runtime_scope
 
 # ---------------------------------------------------------------------------
 # Module-level sanity
@@ -139,22 +141,51 @@ class TestCmdScanExecution:
         assert captured["llm_summary_called"] is True
 
     def test_cmd_scan_by_language_runs_each_detected_language(self, monkeypatch):
-        calls: list[str] = []
+        calls: list[tuple[str, str | None]] = []
+        plans: list[Path | None] = []
+        state_paths: list[Path | None] = []
 
         monkeypatch.setattr(scan_cmd_mod, "detect_present_languages", lambda _path: ["python", "rust"])
+        monkeypatch.setattr(
+            scan_cmd_mod,
+            "language_state_path",
+            lambda lang: Path(f"/tmp/state-{lang}.json"),
+        )
+        monkeypatch.setattr(
+            scan_cmd_mod,
+            "plan_path_for_state",
+            lambda path: Path(f"/tmp/plan-{Path(path).stem}.json"),
+        )
 
         def _single_scan(args):
-            calls.append(args.lang)
+            calls.append((args.lang, args.state))
+            plans.append(scan_cmd_mod.current_runtime_context().plan_file)
+            state_paths.append(scan_cmd_mod.current_runtime_context().state_file)
             assert args.runtime is None
 
         monkeypatch.setattr(scan_cmd_mod, "_cmd_scan_by_language", scan_cmd_mod._cmd_scan_by_language)
         monkeypatch.setattr(scan_cmd_mod, "cmd_scan", _single_scan)
 
-        scan_cmd_mod._cmd_scan_by_language(
-            SimpleNamespace(path=".", by_language=True, lang=None, state="custom.json", runtime=object())
-        )
+        with runtime_scope() as runtime:
+            runtime.state_file = Path("/tmp/original-state.json")
+            scan_cmd_mod._cmd_scan_by_language(
+                SimpleNamespace(path=".", by_language=True, lang=None, state="custom.json", runtime=object())
+            )
+            assert runtime.plan_file is None
+            assert runtime.state_file == Path("/tmp/original-state.json")
 
-        assert calls == ["python", "rust"]
+        assert calls == [
+            ("python", "/tmp/state-python.json"),
+            ("rust", "/tmp/state-rust.json"),
+        ]
+        assert plans == [
+            Path("/tmp/plan-state-python.json"),
+            Path("/tmp/plan-state-rust.json"),
+        ]
+        assert state_paths == [
+            Path("/tmp/state-python.json"),
+            Path("/tmp/state-rust.json"),
+        ]
 
     def test_cmd_scan_prints_coverage_preflight_warning(self, monkeypatch, capsys):
         monkeypatch.setattr(scan_preflight_mod, "scan_queue_preflight", lambda _: None)

@@ -20,7 +20,11 @@ from desloppify.engine._plan.constants import (
     is_synthetic_id,
 )
 from desloppify.engine._plan.operations.meta import append_log_entry
-from desloppify.engine._plan.persistence import load_plan, save_plan
+from desloppify.engine._plan.persistence import (
+    load_plan,
+    plan_path_for_state,
+    save_plan,
+)
 from desloppify.engine._plan.refresh_lifecycle import (
     carry_forward_subjective_review,
     current_lifecycle_phase,
@@ -60,7 +64,7 @@ def load_scan_false_positive_skip_ids(state_path: Path | None) -> frozenset[str]
     if state_path is None:
         return frozenset()
     try:
-        plan = load_plan(state_path.parent / "plan.json")
+        plan = load_plan(plan_path_for_state(state_path))
     except PLAN_LOAD_EXCEPTIONS as exc:
         logger.warning("Scan skip dispositions unavailable (plan load failed): %s", exc)
         return frozenset()
@@ -374,7 +378,11 @@ def _display_reconcile_results(
 
 def reconcile_plan_post_scan(runtime: Any) -> None:
     """Reconcile plan queue metadata and stale subjective review dimensions."""
-    plan_path = runtime.state_path.parent / "plan.json" if runtime.state_path else None
+    plan_path = (
+        plan_path_for_state(runtime.state_path)
+        if runtime.state_path
+        else None
+    )
     try:
         plan = load_plan(plan_path)
     except PLAN_LOAD_EXCEPTIONS as exc:

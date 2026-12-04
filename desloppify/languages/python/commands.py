@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from desloppify.base.discovery.file_paths import rel
 
 from desloppify.base.discovery.source import find_py_files
+from desloppify.base.exception_sets import CommandError
 from desloppify.base.output.terminal import colorize, display_entries, print_table
 from desloppify.engine.detectors import dupes as dupes_detector_mod
 from desloppify.engine.detectors import gods as gods_detector_mod
@@ -24,6 +25,7 @@ from desloppify.languages.python.extractors import (
     extract_py_functions,
 )
 from desloppify.languages.python.extractors_classes import extract_py_classes
+from desloppify.languages.python.orphaned_config import PY_ORPHAN_EXTRA_BASENAMES
 
 if TYPE_CHECKING:
     import argparse
@@ -93,7 +95,7 @@ def cmd_orphaned(args: argparse.Namespace) -> None:
         extensions=[".py"],
         options=orphaned_detector_mod.OrphanedDetectionOptions(
             extra_entry_patterns=PY_ENTRY_PATTERNS,
-            extra_barrel_names={"__init__.py"},
+            extra_barrel_names={"__init__.py"} | PY_ORPHAN_EXTRA_BASENAMES,
         ),
     )
     if getattr(args, "json", False):
@@ -120,7 +122,9 @@ def cmd_orphaned(args: argparse.Namespace) -> None:
 
 
 def cmd_unused(args: argparse.Namespace) -> None:
-    entries, _ = unused_detector_mod.detect_unused(Path(args.path))
+    entries, checked = unused_detector_mod.detect_unused(Path(args.path))
+    if checked is None:
+        raise CommandError("Unused detection requires working Ruff or Pyflakes tooling.")
     if getattr(args, "json", False):
         print(json.dumps({"count": len(entries), "entries": entries}, indent=2))
         return

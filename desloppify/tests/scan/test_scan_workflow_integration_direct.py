@@ -10,6 +10,7 @@ from desloppify.app.commands.helpers.command_runtime import CommandRuntime
 from desloppify.app.commands.scan.workflow import (
     ScanRuntime,
     ScanStateContractError,
+    _retain_reduced_detector_potentials,
     merge_scan_results,
     prepare_scan_runtime,
 )
@@ -89,6 +90,44 @@ def test_prepare_scan_runtime_rejects_file_scan_path(tmp_path):
         assert str(scan_target) in str(exc)
     else:  # pragma: no cover - assertion branch
         raise AssertionError("expected file scan path to be rejected")
+
+
+def test_reduced_detector_potential_is_retained_only_for_same_language_and_scope(tmp_path):
+    state = state_mod.empty_state()
+    state["scan_path"] = "src"
+    state["potentials"] = {
+        "python": {"boilerplate_duplication": 60},
+        "javascript": {"boilerplate_duplication": 20},
+    }
+    runtime = ScanRuntime(
+        args=SimpleNamespace(),
+        state_path=None,
+        state=state,
+        path=tmp_path,
+        config={},
+        lang=SimpleNamespace(
+            name="python",
+            detector_coverage={
+                "boilerplate_duplication": {"status": "reduced"}
+            },
+        ),
+        lang_label="python",
+        profile="full",
+        effective_include_slow=True,
+        zone_overrides=None,
+    )
+
+    retained, unconfirmed = _retain_reduced_detector_potentials(
+        runtime, {}, scan_path="src"
+    )
+    assert retained == {"boilerplate_duplication": 60}
+    assert unconfirmed == {"boilerplate_duplication": 60}
+
+    changed_scope, changed_scope_unconfirmed = _retain_reduced_detector_potentials(
+        runtime, {}, scan_path="src/subdir"
+    )
+    assert changed_scope == {}
+    assert changed_scope_unconfirmed == {}
 
 
 def test_merge_scan_results_persists_state_and_reconciles_plan(tmp_path):

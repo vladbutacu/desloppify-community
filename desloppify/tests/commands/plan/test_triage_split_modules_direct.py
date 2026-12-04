@@ -472,6 +472,35 @@ def test_confirm_organize_passes_state_to_enrichment_gate(monkeypatch) -> None:
     assert captured["state"] is state
 
 
+def test_confirm_organize_only_requires_active_cluster_names(monkeypatch) -> None:
+    active = "review::src/active.py::current"
+    old = "review::src/old.py::retired"
+    plan = {
+        "clusters": {
+            "current": {"issue_ids": [active], "description": "Current", "action_steps": ["one"]},
+            "historical": {"issue_ids": [old], "execution_status": "done"},
+        },
+        "epic_triage_meta": {"active_triage_issue_ids": [active]},
+    }
+    state = {"work_items": {
+        active: {"status": "open", "detector": "review"},
+        old: {"status": "fixed", "detector": "review"},
+    }}
+    captured = {}
+    monkeypatch.setattr(confirmations_organize_mod, "ensure_stage_is_confirmable", lambda *_a, **_kw: True)
+    monkeypatch.setattr(confirmations_organize_mod, "show_plan_summary", lambda *_a: None)
+    monkeypatch.setattr(
+        confirmations_organize_mod, "finalize_stage_confirmation",
+        lambda *, request, **_kw: captured.update(request.validation_kwargs),
+    )
+    services = SimpleNamespace(command_runtime=lambda _args: SimpleNamespace(state=state))
+
+    confirmations_organize_mod.confirm_organize(argparse.Namespace(), plan, {}, None, services=services)
+
+    assert captured == {"cluster_names": ["current"]}
+    assert "historical" in plan["clusters"]
+
+
 def test_confirmation_pipeline_structures_enrich_level_results(monkeypatch) -> None:
     import desloppify.app.commands.plan.triage.validation.enrich_quality as enrich_quality_mod
 
@@ -1119,6 +1148,7 @@ def test_orchestrator_sense_non_dry_run_reports_parallel_failures(monkeypatch, t
 
 
 def test_orchestrator_sense_apply_updates_sequences_and_reloads_plan(monkeypatch, tmp_path) -> None:
+    directive = "Preserve behavior. Temporarily defer fixes outside the scope."
     monkeypatch.setattr(
         orchestrator_sense_mod,
         "scoped_manual_clusters_with_issues",
@@ -1161,6 +1191,9 @@ def test_orchestrator_sense_apply_updates_sequences_and_reloads_plan(monkeypatch
         validate_output_fn,
     ):
         del repo_root, log_file, timeout_seconds
+        prepared = tmp_path / "prompts" / f"{output_file.name.removesuffix('.raw.txt')}.md"
+        assert directive in prompt
+        assert prepared.read_text(encoding="utf-8") == prompt
         if "content" in prompt:
             output_file.write_text("content batch output", encoding="utf-8")
         else:
@@ -1235,6 +1268,7 @@ def test_orchestrator_sense_apply_updates_sequences_and_reloads_plan(monkeypatch
         cli_command="/tmp/run_desloppify.sh",
         apply_updates=True,
         reload_plan=fake_reload_plan,
+        triage_directive=directive,
     )
 
     assert result.ok
@@ -1448,6 +1482,7 @@ def test_default_sense_handler_enables_apply_update_mode(monkeypatch, tmp_path: 
         append_run_log=lambda _line: None,
         services=SimpleNamespace(load_plan=lambda: {"clusters": {}}),
         state=None,
+        triage_directive="Preserve behavior.",
     )
     handler = orchestrator_pipeline_execution_mod.DEFAULT_STAGE_HANDLERS["sense-check"]
     assert handler.run_parallel is not None
@@ -1456,6 +1491,7 @@ def test_default_sense_handler_enables_apply_update_mode(monkeypatch, tmp_path: 
     assert result.ok
     assert captured["cli_command"] == "/tmp/run_desloppify.sh"
     assert captured["apply_updates"] is True
+    assert captured["triage_directive"] == "Preserve behavior."
     assert callable(captured["reload_plan"])
 
 
@@ -1530,7 +1566,10 @@ def test_orchestrator_pipeline_writes_exact_cli_helper(tmp_path: Path) -> None:
     helper = orchestrator_pipeline_mod._write_desloppify_cli_helper(tmp_path)
     text = helper.read_text(encoding="utf-8")
     assert helper.exists()
-    assert helper.stat().st_mode & 0o111
+    if orchestrator_pipeline_mod.sys.platform == "win32":
+        assert helper.suffix == ".ps1"
+    else:
+        assert helper.stat().st_mode & 0o111
     assert "PYTHONPATH=" in text
     assert "-m desloppify.cli" in text
 
@@ -1556,7 +1595,7 @@ def test_orchestrator_pipeline_cli_helper_propagates_state(monkeypatch, tmp_path
         "desloppify.cli",
         "plan",
         "--state",
-        str(state_path),
+        str(state_path.resolve()),
         "cluster",
         "list",
     ]
@@ -1882,9 +1921,16 @@ Cluster "alpha" owns the actual code changes.
 1. alpha
 """
 
+    directive = "Temporarily defer out-of-scope fixes."
+    sent_prompts: list[str] = []
+
+    def fake_run_triage_stage(*, prompt: str, **_kwargs) -> codex_runner_mod.TriageStageRunResult:
+        sent_prompts.append(prompt)
+        return codex_runner_mod.TriageStageRunResult(exit_code=0)
+
     dependencies = orchestrator_pipeline_execution_mod.StageExecutionDependencies(
         build_stage_prompt=lambda *_a, **_k: "repair prompt",
-        run_triage_stage=lambda **_kwargs: codex_runner_mod.TriageStageRunResult(exit_code=0),
+        run_triage_stage=fake_run_triage_stage,
         read_stage_output=lambda _path: repaired_report,
         analyze_reflect_issue_accounting=orchestrator_pipeline_mod._analyze_reflect_issue_accounting,
         validate_reflect_issue_accounting=orchestrator_pipeline_mod._validate_reflect_issue_accounting,
@@ -1912,10 +1958,14 @@ Cluster "alpha" owns the actual code changes.
         timeout_seconds=30,
         append_run_log=lambda _line: None,
         dependencies=dependencies,
+        triage_directive=directive,
     )
 
     assert error is None
     assert report == repaired_report
+    repair_prompt = (tmp_path / "prompts" / "reflect.repair.md").read_text(encoding="utf-8")
+    assert directive in repair_prompt
+    assert sent_prompts == [repair_prompt]
 
 
 def test_pipeline_execution_helpers_cover_leaf_paths(monkeypatch, tmp_path: Path) -> None:
@@ -2099,7 +2149,7 @@ def test_run_codex_pipeline_raises_on_stage_failure(monkeypatch, tmp_path: Path)
     monkeypatch.setattr(
         orchestrator_pipeline_mod,
         "_write_desloppify_cli_helper",
-        lambda run_dir, _state_path: run_dir / "run_desloppify.sh",
+        lambda run_dir, *_args: run_dir / "run_desloppify.sh",
     )
     monkeypatch.setattr(
         orchestrator_pipeline_mod,

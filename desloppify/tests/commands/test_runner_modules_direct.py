@@ -71,17 +71,26 @@ def test_resolve_executable_skips_cmd_c_for_exe_on_windows(monkeypatch) -> None:
 
     # .exe resolved — no cmd /c
     monkeypatch.setattr("sys.platform", "win32")
-    monkeypatch.setattr("shutil.which", lambda _name: "C:\\Users\\me\\codex.exe")
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name: "C:\\Users\\me\\codex.exe" if name == "codex" else None,
+    )
     result = resolve("codex")
     assert result == ["C:\\Users\\me\\codex.exe"]
 
     # .cmd resolved — gets cmd /c
-    monkeypatch.setattr("shutil.which", lambda _name: "C:\\npm\\codex.CMD")
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name: "C:\\npm\\codex.CMD" if name == "codex.cmd" else None,
+    )
     result = resolve("codex")
     assert result == ["cmd", "/c", "C:\\npm\\codex.CMD"]
 
     # .bat resolved — gets cmd /c
-    monkeypatch.setattr("shutil.which", lambda _name: "C:\\npm\\codex.bat")
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name: "C:\\npm\\codex.bat" if name == "codex.bat" else None,
+    )
     result = resolve("codex")
     assert result == ["cmd", "/c", "C:\\npm\\codex.bat"]
 
@@ -97,10 +106,46 @@ def test_resolve_executable_skips_cmd_c_for_exe_on_windows(monkeypatch) -> None:
     assert result == ["/usr/local/bin/codex"]
 
 
+def test_resolve_executable_prefers_cli_shim_over_windowsapps_codex(monkeypatch) -> None:
+    monkeypatch.setattr("sys.platform", "win32")
+
+    def which(name):
+        if name == "codex.cmd":
+            return r"C:\Users\me\AppData\Roaming\npm\codex.cmd"
+        if name == "codex":
+            return r"C:\Program Files\WindowsApps\OpenAI.Codex\codex.exe"
+        return None
+
+    monkeypatch.setattr("shutil.which", which)
+
+    assert codex_batch_mod._resolve_executable("codex") == [
+        "cmd",
+        "/c",
+        r"C:\Users\me\AppData\Roaming\npm\codex.cmd",
+    ]
+
+
+def test_resolve_executable_avoids_windowsapps_codex_when_no_shim_is_found(monkeypatch) -> None:
+    monkeypatch.setattr("sys.platform", "win32")
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name: (
+            r"C:\Program Files\WindowsApps\OpenAI.Codex\codex.exe"
+            if name == "codex"
+            else None
+        ),
+    )
+
+    assert codex_batch_mod._resolve_executable("codex") == ["cmd", "/c", "codex.cmd"]
+
+
 def test_codex_batch_command_exe_on_windows_no_cmd_c(monkeypatch, tmp_path: Path) -> None:
     """On Windows with a .exe binary, prompts with spaces must not be wrapped in cmd /c."""
     monkeypatch.setattr("sys.platform", "win32")
-    monkeypatch.setattr("shutil.which", lambda _name: "C:\\Users\\me\\codex.exe")
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name: "C:\\Users\\me\\codex.exe" if name == "codex" else None,
+    )
 
     cmd = codex_batch_mod.codex_batch_command(
         prompt="You are hello",
@@ -262,6 +307,126 @@ def test_run_codex_batch_retries_timeout_or_stall_until_success(monkeypatch, tmp
     assert code == 0
     assert attempts == [1, 2]
     assert sleeps == [0.25]
+
+
+def test_run_codex_batch_retries_exit_zero_with_invalid_output(monkeypatch, tmp_path: Path) -> None:
+    attempts: list[int] = []
+    sleeps: list[float] = []
+    output_file = tmp_path / "out.json"
+    log_file = tmp_path / "batch.log"
+
+    monkeypatch.setattr(
+        codex_batch_mod,
+        "resolve_retry_config",
+        lambda _deps: SimpleNamespace(
+            max_attempts=2,
+            use_popen=False,
+            live_log_interval=0.1,
+            stall_seconds=5,
+            retry_backoff_seconds=0.25,
+        ),
+    )
+
+    def fake_run_batch_attempt(**kwargs):
+        attempt = kwargs["attempt"]
+        attempts.append(attempt)
+        output_file.write_text(
+            "not json" if attempt == 1 else '{"assessment": "ok"}',
+            encoding="utf-8",
+        )
+        return (
+            f"ATTEMPT {attempt}",
+            SimpleNamespace(
+                code=0,
+                stdout_text="",
+                stderr_text="",
+                timed_out=False,
+                stalled=False,
+            ),
+        )
+
+    monkeypatch.setattr(codex_batch_mod, "run_batch_attempt", fake_run_batch_attempt)
+    monkeypatch.setattr(codex_batch_mod, "handle_early_attempt_return", lambda _result: None)
+
+    code = codex_batch_mod.run_codex_batch(
+        prompt="prompt",
+        repo_root=tmp_path,
+        output_file=output_file,
+        log_file=log_file,
+        deps=SimpleNamespace(
+            sleep_fn=sleeps.append,
+            safe_write_text_fn=lambda path, text: path.write_text(text, encoding="utf-8"),
+            validate_output_fn=None,
+            output_validation_grace_seconds=0,
+        ),
+        codex_batch_command_fn=lambda **_kwargs: ["codex", "exec"],
+    )
+
+    assert code == 0
+    assert attempts == [1, 2]
+    assert sleeps == [0.25]
+    assert output_file.read_text(encoding="utf-8") == '{"assessment": "ok"}'
+
+
+def test_invalid_output_is_removed_before_timeout_recovery_on_retry(
+    monkeypatch, tmp_path: Path
+) -> None:
+    attempts: list[int] = []
+    output_file = tmp_path / "out.json"
+    log_file = tmp_path / "batch.log"
+
+    monkeypatch.setattr(
+        codex_batch_mod,
+        "resolve_retry_config",
+        lambda _deps: SimpleNamespace(
+            max_attempts=2,
+            use_popen=False,
+            live_log_interval=0.1,
+            stall_seconds=5,
+            retry_backoff_seconds=0,
+        ),
+    )
+
+    def fake_run_batch_attempt(**kwargs):
+        attempt = kwargs["attempt"]
+        attempts.append(attempt)
+        if attempt == 1:
+            output_file.write_text('{"status": "invalid"}', encoding="utf-8")
+        return (
+            f"ATTEMPT {attempt}",
+            SimpleNamespace(
+                code=0 if attempt == 1 else 124,
+                stdout_text="",
+                stderr_text="",
+                timed_out=attempt == 2,
+                stalled=False,
+            ),
+        )
+
+    monkeypatch.setattr(codex_batch_mod, "run_batch_attempt", fake_run_batch_attempt)
+    monkeypatch.setattr(codex_batch_mod, "handle_early_attempt_return", lambda _result: None)
+
+    code = codex_batch_mod.run_codex_batch(
+        prompt="prompt",
+        repo_root=tmp_path,
+        output_file=output_file,
+        log_file=log_file,
+        deps=SimpleNamespace(
+            timeout_seconds=10,
+            sleep_fn=lambda _seconds: None,
+            safe_write_text_fn=lambda path, text: path.write_text(text, encoding="utf-8"),
+            validate_output_fn=lambda path: (
+                path.exists()
+                and path.read_text(encoding="utf-8") == '{"status": "valid"}'
+            ),
+            output_validation_grace_seconds=0,
+        ),
+        codex_batch_command_fn=lambda **_kwargs: ["codex", "exec"],
+    )
+
+    assert code == 124
+    assert attempts == [1, 2]
+    assert not output_file.exists()
 
 
 def test_run_followup_scan_handles_force_bypass_timeout_and_oserror(

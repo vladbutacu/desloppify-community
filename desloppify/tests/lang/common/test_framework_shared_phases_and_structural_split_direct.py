@@ -48,11 +48,14 @@ def test_phase_dupes_filters_non_production_functions(monkeypatch) -> None:
 
 
 def test_phase_boilerplate_duplication_handles_none_and_entries(monkeypatch) -> None:
-    lang = SimpleNamespace(zone_map=None)
+    lang = SimpleNamespace(zone_map=None, detector_coverage={}, coverage_warnings=[])
     monkeypatch.setattr(review_mod, "detect_with_jscpd", lambda _path: None)
     issues, potentials = review_mod.phase_boilerplate_duplication(Path("."), lang)
     assert issues == []
     assert potentials == {}
+    assert lang.detector_coverage["boilerplate_duplication"]["status"] == "reduced"
+    assert lang.detector_coverage["boilerplate_duplication"]["confidence"] == 0.0
+    assert lang.coverage_warnings[0]["detector"] == "boilerplate_duplication"
 
     entries = [
         {
@@ -386,7 +389,7 @@ def test_review_function_extraction_cached_across_signature_and_dupes(monkeypatc
     assert calls["count"] == 1
 
 
-def test_phase_test_coverage_and_private_imports_paths(monkeypatch) -> None:
+def test_phase_test_coverage_and_private_imports_paths(monkeypatch, capsys) -> None:
     lang_without_zones = SimpleNamespace(zone_map=None)
     assert review_mod.phase_test_coverage(Path("."), lang_without_zones) == ([], {})
 
@@ -438,11 +441,10 @@ def test_phase_test_coverage_and_private_imports_paths(monkeypatch) -> None:
         "_entries_to_issues",
         lambda detector, entries, **_kwargs: [{"detector": detector, "file": e["file"]} for e in entries],
     )
-    monkeypatch.setattr(review_mod, "_log_phase_summary", lambda *_args, **_kwargs: None)
-
     issues, potentials = review_mod.phase_test_coverage(Path("."), lang)
     assert len(issues) == 1
     assert potentials == {"test_coverage": 6}
+    assert "(6 weighted checks)" in capsys.readouterr().err
     assert test_calls["name"] == "python"
     assert test_calls["extra_test_files"] == {"tests/a_test.py"}
     assert test_calls["complexity_map"] == {"src/a.py": 2.0}

@@ -2,8 +2,9 @@
 
 Kotlin does not require package-shaped directories or one declaration per file.
 Explicit imports resolve through the parsed index, including aliases and member
-imports. Inferred star/same-package edges cover unique type/constructor references
-only; this is not compiler type resolution (extensions, overloads and Gradle
+imports. Inferred star imports cover unique type/constructor references, while
+same-package references also include unique top-level functions and properties.
+This is not compiler type resolution (extensions, overloads and Gradle
 source-set visibility are deliberately not guessed).
 """
 
@@ -54,7 +55,7 @@ def build_kotlin_graph(file_list: list[str], parser) -> dict[str, dict[str, Any]
         for name in facts.references - facts.shadowed:
             local = _qualify(facts.package, name)
             if local in declarations:
-                owner = unique_owner(local, types_only=True)
+                owner = unique_owner(local)
             else:
                 owners = {
                     unique_owner(_qualify(star, name), types_only=True)

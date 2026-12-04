@@ -163,7 +163,7 @@ def _check_queue_order_guard(
         return False
 
     resolved_issue_ids = {issue_id for issue_id in resolved_ids if issue_id in issues}
-    if resolved_issue_ids == resolved_ids:
+    if resolved_issue_ids and resolved_issue_ids == resolved_ids - clusters.keys():
         planned_front_ids = _front_planned_issue_ids(
             queue_order,
             issues=issues,

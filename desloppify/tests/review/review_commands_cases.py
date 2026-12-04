@@ -970,10 +970,12 @@ class TestCmdReviewPrepare:
             cmd,
             capture_output=False,
             text=False,
+            encoding=None,
+            errors=None,
             timeout=None,
             cwd=None,
         ):
-            _ = timeout, cwd
+            _ = encoding, errors, timeout, cwd
             out_path = Path(cmd[cmd.index("-o") + 1])
             out_path.parent.mkdir(parents=True, exist_ok=True)
             payloads = {
@@ -1210,10 +1212,12 @@ class TestCmdReviewPrepare:
             cmd,
             capture_output=False,
             text=False,
+            encoding=None,
+            errors=None,
             timeout=None,
             cwd=None,
         ):
-            _ = capture_output, text, timeout, cwd
+            _ = capture_output, text, encoding, errors, timeout, cwd
             out_path = Path(cmd[cmd.index("-o") + 1])
             out_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
@@ -1329,10 +1333,12 @@ class TestCmdReviewPrepare:
             cmd,
             capture_output=False,
             text=False,
+            encoding=None,
+            errors=None,
             timeout=None,
             cwd=None,
         ):
-            _ = capture_output, text, timeout, cwd
+            _ = capture_output, text, encoding, errors, timeout, cwd
             out_path = Path(cmd[cmd.index("-o") + 1])
             out_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
@@ -1486,10 +1492,12 @@ class TestCmdReviewPrepare:
             _cmd,
             capture_output=False,
             text=False,
+            encoding=None,
+            errors=None,
             timeout=None,
             cwd=None,
         ):
-            _ = capture_output, text, timeout, cwd
+            _ = capture_output, text, encoding, errors, timeout, cwd
             # Simulate Codex occasionally returning JSON on stdout while failing
             # to write the -o output file. collect_batch_results should recover
             # from the batch log and persist the recovered raw payload.
@@ -1596,10 +1604,12 @@ class TestCmdReviewPrepare:
             cmd,
             capture_output=False,
             text=False,
+            encoding=None,
+            errors=None,
             timeout=None,
             cwd=None,
         ):
-            _ = capture_output, text, timeout, cwd
+            _ = capture_output, text, encoding, errors, timeout, cwd
             out_path = Path(cmd[cmd.index("-o") + 1])
             out_path.parent.mkdir(parents=True, exist_ok=True)
             if out_path.name == "batch-1.raw.txt":
@@ -1727,10 +1737,12 @@ class TestCmdReviewPrepare:
             _cmd,
             capture_output=False,
             text=False,
+            encoding=None,
+            errors=None,
             timeout=None,
             cwd=None,
         ):
-            _ = capture_output, text, timeout, cwd
+            _ = capture_output, text, encoding, errors, timeout, cwd
             return MagicMock(returncode=124, stdout="", stderr="timed out")
 
         lang = MagicMock()
@@ -1795,10 +1807,12 @@ class TestCmdReviewPrepare:
             cmd,
             capture_output=False,
             text=False,
+            encoding=None,
+            errors=None,
             timeout=None,
             cwd=None,
         ):
-            _ = capture_output, text, timeout, cwd
+            _ = capture_output, text, encoding, errors, timeout, cwd
             out_path = Path(cmd[cmd.index("-o") + 1])
             out_path.parent.mkdir(parents=True, exist_ok=True)
             payload = {
@@ -1959,7 +1973,15 @@ class TestCmdReviewPrepare:
         output_file = tmp_path / "out.txt"
         live_snapshot = {"text": ""}
 
-        def fake_run(_cmd, *, capture_output, text, timeout):  # noqa: ARG001
+        def fake_run(
+            _cmd,
+            *,
+            capture_output,
+            text,
+            encoding=None,
+            errors=None,
+            timeout,
+        ):  # noqa: ARG001
             if log_file.exists():
                 live_snapshot["text"] = log_file.read_text()
             output_file.write_text('{"assessments": {}, "issues": []}')

@@ -76,10 +76,10 @@ A low-confidence issue pulls the score down only 30% as much as a high-confidenc
 
 Desloppify tracks two score variants:
 
-- **Lenient (default):** `open`, `deferred`, and `triaged_out` issues count as failures. Issues you mark as `wontfix`, `fixed`, `false_positive`, or `auto_resolved` do not penalize the score.
-- **Strict:** `wontfix` and `auto_resolved` issues also count as failures, in addition to everything in lenient. This reveals the "true debt" you have accepted.
+- **Lenient (default):** `open`, `deferred`, and `triaged_out` issues count as failures. `wontfix`, `fixed`, `false_positive`, and `auto_resolved` issues do not penalize this score.
+- **Strict:** `wontfix` and `auto_resolved` also count as failures, in addition to the lenient failures. This reveals accepted debt and fixes confirmed by a rescan.
 
-The gap between lenient and strict scores shows how much technical debt you are carrying via `wontfix` decisions.
+The gap between lenient and strict scores reflects both `wontfix` and `auto_resolved` issues.
 
 ## Zone filtering
 

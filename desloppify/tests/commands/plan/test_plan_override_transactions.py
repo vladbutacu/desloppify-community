@@ -168,20 +168,21 @@ def test_cmd_plan_resolve_out_of_order_keeps_state_and_plan_unchanged(
         state=copy.deepcopy(state),
         state_path=state_file,
     )
-    override_resolve.cmd_plan_resolve(
-        argparse.Namespace(
-            runtime=runtime,
-            patterns=[second_id],
-            note="Verified the requested item but it is not at the front of the plan queue",
-            attest=_ATTEST,
-            confirm=False,
-            force_resolve=False,
-            state=state_file,
-            lang=None,
-            path=".",
-            exclude=None,
+    with pytest.raises(CommandError, match="Resolution blocked by the plan queue order"):
+        override_resolve.cmd_plan_resolve(
+            argparse.Namespace(
+                runtime=runtime,
+                patterns=[second_id],
+                note="Verified the requested item but it is not at the front of the plan queue",
+                attest=_ATTEST,
+                confirm=False,
+                force_resolve=False,
+                state=state_file,
+                lang=None,
+                path=".",
+                exclude=None,
+            )
         )
-    )
 
     assert "Queue order violation" in capsys.readouterr().out
     state_after = state_mod.load_state(state_file)

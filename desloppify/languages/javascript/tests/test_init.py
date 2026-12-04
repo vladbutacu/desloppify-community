@@ -85,6 +85,13 @@ def test_command_has_no_placeholder(cfg):
     )
 
 
+def test_eslint_commands_capture_stderr_without_posix_redirection():
+    from desloppify.languages.javascript import ESLINT_COMMAND, ESLINT_FIX_COMMAND
+
+    assert "2>/dev/null" not in ESLINT_COMMAND
+    assert "2>/dev/null" not in ESLINT_FIX_COMMAND
+
+
 def test_fix_cmd_registered(cfg):
     """JavaScript supports autofix — at least one fixer must be registered."""
     assert cfg.fixers, "expected at least one fixer (fix_cmd) to be registered for JavaScript"

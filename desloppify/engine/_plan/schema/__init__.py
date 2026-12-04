@@ -256,6 +256,7 @@ class PlanModel(TypedDict, total=False):
     commit_log: list[CommitRecord]
     uncommitted_issues: list[str]
     commit_tracking_branch: str | None
+    plan_owner_language: str
     completed_clusters: NotRequired[list[dict[str, Any]]]  # legacy snapshot key
 
 

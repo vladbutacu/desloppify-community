@@ -25,8 +25,10 @@ from .stage_prompts_instruction_blocks import _STAGE_INSTRUCTIONS
 from .stage_prompts_instruction_shared import (
     _STAGES,
     PromptMode,
+    configured_triage_directive,
     render_cli_reference,
     triage_prompt_preamble,
+    with_triage_directive,
 )
 from .stage_prompts_observe import (
     _observe_batch_instructions,
@@ -584,7 +586,8 @@ def cmd_stage_prompt(
         plan=plan,
         state=state,
     )
-    print(prompt)
+    directive = configured_triage_directive(getattr(runtime, "config", {}))
+    print(with_triage_directive(prompt, directive))
 
 
 __all__ = [

@@ -3,8 +3,79 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Collection
+from pathlib import Path
 
-from .resolver_cache import read_go_module_path
+from .resolver_cache import read_go_module_path, read_jvm_module_source_roots
+
+
+def _owning_jvm_module(source_file: str, scan_path: str) -> str | None:
+    """Return the closest Maven/Gradle module root containing a source file."""
+    directory = Path(source_file).resolve().parent
+    scan_root = Path(scan_path).resolve()
+    try:
+        directory.relative_to(scan_root)
+    except ValueError:
+        return None
+    while True:
+        if any(
+            (directory / name).is_file()
+            for name in ("pom.xml", "build.gradle", "build.gradle.kts")
+        ):
+            return str(directory)
+        if directory == scan_root:
+            break
+        directory = directory.parent
+    return None
+
+
+def _resolve_jvm_import(
+    import_text: str,
+    source_file: str,
+    scan_path: str,
+    *,
+    extension: str,
+    fallbacks: tuple[str, ...],
+    allowed_files: Collection[str] | None = None,
+) -> str | None:
+    parts = import_text.split(".")
+    if len(parts) < 2:
+        return None
+    rel_path = os.path.join(*parts[:-1], parts[-1] + extension)
+
+    # Keep the original root precedence and check it fresh for each lookup.
+    for fallback in fallbacks:
+        candidate = os.path.join(scan_path, fallback, rel_path)
+        if os.path.isfile(candidate) and _is_allowed_jvm_candidate(
+            candidate, allowed_files
+        ):
+            return candidate
+
+    candidates = [
+        candidate
+        for root in read_jvm_module_source_roots(os.path.abspath(scan_path))
+        if os.path.isfile(candidate := os.path.join(root, rel_path))
+        and _is_allowed_jvm_candidate(candidate, allowed_files)
+    ]
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        module = _owning_jvm_module(source_file, scan_path)
+        if module is not None:
+            local = [
+                candidate
+                for candidate in candidates
+                if _owning_jvm_module(candidate, scan_path) == module
+            ]
+            if len(local) == 1:
+                return local[0]
+    return None
+
+
+def _is_allowed_jvm_candidate(
+    candidate: str, allowed_files: Collection[str] | None
+) -> bool:
+    return allowed_files is None or str(Path(candidate).resolve()) in allowed_files
 
 
 def resolve_go_import(import_text: str, source_file: str, scan_path: str) -> str | None:
@@ -56,40 +127,50 @@ def resolve_rust_import(import_text: str, source_file: str, scan_path: str) -> s
     return None
 
 
-def resolve_java_import(import_text: str, source_file: str, scan_path: str) -> str | None:
+def resolve_java_import(
+    import_text: str,
+    source_file: str,
+    scan_path: str,
+    *,
+    allowed_files: Collection[str] | None = None,
+) -> str | None:
     """Resolve Java imports to local files."""
-    del source_file
     if import_text.endswith(".*"):
         return None
 
-    parts = import_text.split(".")
-    if len(parts) < 2:
-        return None
-
-    rel_path = os.path.join(*parts[:-1], parts[-1] + ".java")
-    for src_root in ["src/main/java", "src", "app/src/main/java", "."]:
-        candidate = os.path.join(scan_path, src_root, rel_path)
-        if os.path.isfile(candidate):
-            return candidate
-    return None
+    return _resolve_jvm_import(
+        import_text,
+        source_file,
+        scan_path,
+        extension=".java",
+        fallbacks=("src/main/java", "src", "app/src/main/java", "."),
+        allowed_files=allowed_files,
+    )
 
 
-def resolve_kotlin_import(import_text: str, source_file: str, scan_path: str) -> str | None:
+def resolve_kotlin_import(
+    import_text: str, source_file: str, scan_path: str
+) -> str | None:
     """Resolve Kotlin imports (same structure as Java)."""
-    del source_file
     if import_text.endswith(".*"):
-        return None
-
-    parts = import_text.split(".")
-    if len(parts) < 2:
         return None
 
     for ext in (".kt", ".kts"):
-        rel_path = os.path.join(*parts[:-1], parts[-1] + ext)
-        for src_root in ["src/main/kotlin", "src/main/java", "src", "app/src/main/kotlin", "."]:
-            candidate = os.path.join(scan_path, src_root, rel_path)
-            if os.path.isfile(candidate):
-                return candidate
+        resolved = _resolve_jvm_import(
+            import_text,
+            source_file,
+            scan_path,
+            extension=ext,
+            fallbacks=(
+                "src/main/kotlin",
+                "src/main/java",
+                "src",
+                "app/src/main/kotlin",
+                ".",
+            ),
+        )
+        if resolved is not None:
+            return resolved
     return None
 
 

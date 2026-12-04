@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import ast
+from textwrap import dedent
+
+import pytest
 
 from desloppify.languages.python.detectors.dict_keys.visitor import DictKeyVisitor
 
@@ -33,3 +36,63 @@ def update():
 
     assert isinstance(visitor._issues, list)
     assert isinstance(visitor._dict_literals, list)
+
+
+@pytest.mark.parametrize("source", [
+    """
+    class Reporter:
+        def collect(self):
+            self.evidence = {"count": 1, "source": "fixture", "valid": True}
+        def publish(self):
+            return self.evidence
+    """,
+    """
+    def select(enabled):
+        record = {"mode": "default", "a": 0, "b": 0}
+        if enabled:
+            record["mode"] = "selected"
+        else:
+            record["mode"] = "secondary"
+        return record
+    """,
+    """
+    def fill(record):
+        record["value"] = 2
+    def create():
+        record = {"id": 1}
+        fill(record)
+        return record["value"]
+    """,
+    """
+    def read(raw):
+        nested = raw.get("nested", {})
+        if not isinstance(nested, dict):
+            nested = {}
+        return nested.get("provider_field")
+    """,
+    """
+    def normalize():
+        limitation_keys = {"users": "users", "groups": "groups", "segments": "segments"}
+        for _name, allowed in (("limitations", limitation_keys),):
+            consume_scope(allowed=allowed)
+    """,
+])
+def test_dict_key_flow_respects_conditional_and_external_consumers(source):
+    visitor = DictKeyVisitor("fixture.py")
+    visitor.visit(ast.parse(dedent(source)))
+    assert visitor._issues == []
+
+
+def test_dict_key_flow_still_reports_typo_before_escape_and_definite_overwrite():
+    visitor = DictKeyVisitor("fixture.py")
+    visitor.visit(ast.parse(dedent("""
+        def examine():
+            record = {"mode": "default", "groups": 0, "count": 0}
+            record["mode"] = "unconditional"
+            previous = record["group"]
+            fill(record)
+            return previous, record["different"]
+    """)))
+    assert {(item["kind"], item["key"]) for item in visitor._issues} == {
+        ("phantom_read", "group"), ("near_miss", "groups~group"), ("overwritten_key", "mode"),
+    }

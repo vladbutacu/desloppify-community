@@ -134,6 +134,24 @@ class TestExtractDeprecatedSymbol:
 
 
 class TestDetectDeprecated:
+    def test_ordinary_comment_and_string_use_of_deprecated_is_not_a_symbol(self, tmp_path):
+        _write(
+            tmp_path,
+            "models.ts",
+            "// A paused frame's url is deprecated; use scripts for current addresses.\n"
+            "const shown = models.filter(model => model.status !== 'deprecated');\n"
+            "// Count the models under their signing provider.\n"
+            "const counted = shown.map(model => model.providerID);\n"
+            "/** @deprecated Use currentApi instead. */\n"
+            "export const oldApi = 1;\n",
+        )
+
+        entries, _ = _detect(tmp_path)
+
+        assert [(entry["symbol"], entry["kind"]) for entry in entries] == [
+            ("oldApi", "top-level")
+        ]
+
     def test_finds_deprecated_annotations(self, tmp_path):
         """detect_deprecated finds files with @deprecated JSDoc tags."""
 

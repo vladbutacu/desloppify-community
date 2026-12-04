@@ -47,7 +47,14 @@ def _resolve_executable(name: str) -> list[str]:
     """
     resolved = shutil.which(name)
     if sys.platform == "win32":
+        for extension in (".cmd", ".bat"):
+            resolved_shim = shutil.which(f"{name}{extension}")
+            if resolved_shim is not None:
+                return ["cmd", "/c", resolved_shim]
         if resolved is not None:
+            normalized = resolved.replace("/", "\\").lower()
+            if "\\windowsapps\\" in normalized:
+                return ["cmd", "/c", f"{name}.cmd"]
             if resolved.lower().endswith((".cmd", ".bat")):
                 return ["cmd", "/c", resolved]
             # .exe or extensionless — invoke directly, no cmd /c wrapper
@@ -199,6 +206,29 @@ def run_codex_batch(
             log_sections=log_sections,
         )
         if success_code is not None:
+            if result.code == 0 and success_code != 0 and attempt < config.max_attempts:
+                try:
+                    output_file.unlink(missing_ok=True)
+                except OSError as exc:
+                    log_sections.append(
+                        f"Failed to clear invalid runner output before retry: {exc}."
+                    )
+                    deps.safe_write_text_fn(log_file, "\n\n".join(log_sections))
+                    return success_code
+
+                delay = config.retry_backoff_seconds * (2 ** (attempt - 1))
+                log_sections.append(
+                    "Runner output validation failed; "
+                    f"retrying in {delay:.1f}s (attempt {attempt + 1}/{config.max_attempts})."
+                )
+                try:
+                    if delay > 0:
+                        deps.sleep_fn(delay)
+                except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                    log_sections.append(f"Retry delay hook failed: {exc}; aborting remaining retries.")
+                    deps.safe_write_text_fn(log_file, "\n\n".join(log_sections))
+                    return success_code
+                continue
             return success_code
         failure_code = handle_failed_attempt(
             result=result,

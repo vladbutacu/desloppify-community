@@ -17,6 +17,9 @@ from desloppify.languages.csharp.detectors.deps_support_metadata import (
     expand_namespace_matches as _expand_namespace_matches,
 )
 from desloppify.languages.csharp.detectors.deps_support_metadata import (
+    parse_file_fallback_facts as _parse_file_fallback_facts,
+)
+from desloppify.languages.csharp.detectors.deps_support_metadata import (
     parse_file_metadata as _parse_file_metadata,
 )
 from desloppify.languages.csharp.detectors.deps_support_metadata import (
@@ -342,11 +345,15 @@ def build_dep_graph(path: Path, roslyn_cmd: str | None = None) -> dict[str, dict
     namespace_symbols: dict[tuple[str | None, str], set[str]] = defaultdict(set)
     file_to_reference_symbols: dict[str, set[str]] = {}
     file_to_identifiers: dict[str, set[str]] = {}
+    file_to_fallback_facts: dict[
+        str, tuple[set[str], set[tuple[str, str, str]], set[tuple[str, str]]]
+    ] = {}
     entrypoint_files: set[str] = set()
     for filepath in cs_files:
         source = resolve_path(filepath)
         namespace, usings, is_entrypoint = _parse_file_metadata(filepath)
         declared_types, identifiers, extension_methods = _parse_file_symbols(filepath)
+        file_to_fallback_facts[source] = _parse_file_fallback_facts(filepath)
         file_to_namespace[source] = namespace
         file_to_usings[source] = usings
         file_to_identifiers[source] = identifiers
@@ -395,6 +402,35 @@ def build_dep_graph(path: Path, roslyn_cmd: str | None = None) -> dict[str, dict
         if proj is None:
             return None
         return {proj} | project_refs.get(proj, set())
+
+    def _resolve_type_name(context_file: str, type_name: str) -> set[str]:
+        """Resolve a type name in its source namespace and exact using scopes."""
+        clean_name = type_name.replace("global::", "").removeprefix("@").split("<", 1)[0]
+        clean_name = clean_name.removesuffix("?").removesuffix("[]")
+        if "." in clean_name:
+            namespace, _, name = clean_name.rpartition(".")
+            candidates = set(namespace_types.get((namespace, name), set()))
+        else:
+            name = clean_name
+            scopes = {file_to_namespace.get(context_file)}
+            scopes.update(file_to_usings.get(context_file, set()))
+            candidates = set()
+            for scope in scopes:
+                candidates.update(namespace_types.get((scope, name), set()))
+        allowed_projects = _allowed_projects_for(context_file)
+        if allowed_projects is not None:
+            candidates = {
+                target
+                for target in candidates
+                if file_to_project.get(target) in allowed_projects
+            }
+        return candidates
+
+    def _add_edge(source: str, target: str) -> None:
+        """Add one resolved graph edge, skipping self references."""
+        if target != source:
+            graph[source]["imports"].add(target)
+            graph[target]["importers"].add(source)
 
     def _link_same_namespace_symbols(source: str) -> None:
         """Link same-namespace types the file's identifiers actually reference.
@@ -455,6 +491,56 @@ def build_dep_graph(path: Path, roslyn_cmd: str | None = None) -> dict[str, dict
 
     for source, usings in file_to_usings.items():
         _link_usings(source, usings)
+
+    # A qualified type has a complete namespace path and does not need a using.
+    # Resolve it directly instead of relying on identifier matches through a
+    # directive, which can miss legitimate edges or expand namespace prefixes.
+    for source in file_to_namespace:
+        qualified_references, _properties, _accesses = file_to_fallback_facts[source]
+        for chain in qualified_references:
+            parts = chain.split(".")
+            for type_pos in range(len(parts) - 1, 0, -1):
+                namespace = ".".join(parts[:type_pos])
+                type_name = parts[type_pos]
+                targets = namespace_types.get((namespace, type_name), set())
+                if not targets:
+                    continue
+                allowed_projects = _allowed_projects_for(source)
+                for target in targets:
+                    if (
+                        allowed_projects is not None
+                        and file_to_project.get(target) not in allowed_projects
+                    ):
+                        continue
+                    _add_edge(source, target)
+                break
+
+    # Property access chains such as ``store.Items.Add()`` reference the
+    # property's declared type even when the caller never names that type.
+    property_index: dict[tuple[str, str, str], set[str]] = defaultdict(set)
+    for declaration_file, (_qualified, properties, _accesses) in file_to_fallback_facts.items():
+        for owner, property_name, property_type in properties:
+            property_index[declaration_file, owner, property_name].add(property_type)
+    for source in file_to_namespace:
+        _qualified, _properties, accesses = file_to_fallback_facts[source]
+        for receiver_type, property_name in accesses:
+            owner_files = _resolve_type_name(source, receiver_type)
+            owner_name = receiver_type.replace("global::", "").split("<", 1)[0]
+            owner_name = owner_name.rsplit(".", 1)[-1].removeprefix("@")
+            for owner_file in owner_files:
+                for property_type in property_index.get(
+                    (owner_file, owner_name, property_name), set()
+                ):
+                    for target in _resolve_type_name(owner_file, property_type):
+                        allowed_projects = _allowed_projects_for(source)
+                        if (
+                            target not in {source, owner_file}
+                            and (
+                                allowed_projects is None
+                                or file_to_project.get(target) in allowed_projects
+                            )
+                        ):
+                            _add_edge(source, target)
 
     _link_razor_views(
         path,

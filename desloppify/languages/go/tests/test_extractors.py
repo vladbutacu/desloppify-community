@@ -56,6 +56,7 @@ func (s *Server) Start() error {
     funcs = extract_go_functions(filepath)
     assert len(funcs) == 1
     assert funcs[0].name == "Start"
+    assert funcs[0].owner == "server.Server"
 
 
 def test_extract_generics(tmp_path):
@@ -231,3 +232,27 @@ func Parse(s string) (int, error) {
 def test_extract_nonexistent_file():
     funcs = extract_go_functions("/nonexistent/path/foo.go")
     assert funcs == []
+
+
+def test_signature_variance_does_not_group_unrelated_receiver_methods(tmp_path):
+    from desloppify.engine.detectors.signature import detect_signature_variance
+
+    files = {
+        "alpha": "func (r Resource) Close() {}\n",
+        "beta": "func (r Resource) Close(ctx context.Context) error { return ctx.Err() }\n",
+        "gamma": "func (r Resource) Close() error { return nil }\n",
+    }
+    functions = []
+    for package, declaration in files.items():
+        package_dir = tmp_path / package
+        package_dir.mkdir()
+        filepath = _write_go_file(
+            tmp_path,
+            f"{package}/resource.go",
+            f"package {package}\n\nimport \"context\"\n\ntype Resource struct{{}}\n\n{declaration}",
+        )
+        functions.extend(extract_go_functions(filepath))
+
+    entries, _ = detect_signature_variance(functions)
+
+    assert not any("Close" in entry["name"] for entry in entries)

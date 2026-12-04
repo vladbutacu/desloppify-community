@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 from types import SimpleNamespace
 
+import pytest
+
 import desloppify.app.commands.plan.commit_log.dispatch as commit_log_mod
 
 
@@ -232,6 +234,27 @@ def test_record_with_only_filter(monkeypatch, capsys) -> None:
     assert plan["uncommitted_issues"] == ["unused::b.py::x"]
     assert len(plan["commit_log"]) == 1
     assert set(plan["commit_log"][0]["issue_ids"]) == {"smells::a.py::fn", "smells::c.py::g"}
+
+
+@pytest.mark.parametrize(
+    ("second_cluster", "expected"),
+    [(None, "cleanup"), ("other", None), ("overlap", None)],
+)
+def test_record_attributes_only_unambiguous_cluster(monkeypatch, second_cluster, expected):
+    plan = _base_plan(uncommitted=["unused::a.py::x", "unused::b.py::y", "other::c"])
+    clusters = {"cleanup": {"issue_ids": ["unused::a.py::x", "unused::b.py::y"]}}
+    if second_cluster == "other":
+        clusters["other"] = {"issue_ids": ["unused::b.py::y"]}
+    if second_cluster == "overlap":
+        clusters["overlap"] = {"issue_ids": ["unused::a.py::x", "unused::b.py::y"]}
+    plan["clusters"] = clusters
+    monkeypatch.setattr(commit_log_mod, "detect_git_context", lambda: _git_context())
+    monkeypatch.setattr(commit_log_mod, "save_plan", lambda _plan: None)
+    monkeypatch.setattr(commit_log_mod, "load_config", lambda: {"commit_pr": 0})
+
+    commit_log_mod._cmd_commit_log_record(_record_args(only=["unused::*"]), plan)
+
+    assert plan["commit_log"][0]["cluster_name"] == expected
 
 
 def test_record_no_uncommitted_warns(monkeypatch, capsys) -> None:

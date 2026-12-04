@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 from desloppify.base.discovery.paths import get_project_root
@@ -48,4 +49,21 @@ def extract_py_params(param_str: str) -> list[str]:
     return params
 
 
-__all__ = ["extract_py_params", "find_block_end", "read_file"]
+def is_type_checking_guard(node: ast.If) -> bool:
+    """Return True if an ``if`` node tests ``TYPE_CHECKING`` or ``typing.TYPE_CHECKING``."""
+    test = node.test
+    # Plain: if TYPE_CHECKING:
+    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
+        return True
+    # Qualified: if typing.TYPE_CHECKING:
+    if (
+        isinstance(test, ast.Attribute)
+        and test.attr == "TYPE_CHECKING"
+        and isinstance(test.value, ast.Name)
+        and test.value.id == "typing"
+    ):
+        return True
+    return False
+
+
+__all__ = ["extract_py_params", "find_block_end", "is_type_checking_guard", "read_file"]

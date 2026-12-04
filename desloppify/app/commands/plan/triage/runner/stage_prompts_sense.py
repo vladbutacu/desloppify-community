@@ -354,10 +354,11 @@ def build_sense_check_value_prompt(
             f"- `{cli_command} plan cluster show <name>` to inspect cluster members and steps\n"
             f"- `{cli_command} show <issue-id-or-hash> --no-budget` to re-read the underlying finding\n"
             f"- `{cli_command} plan cluster update <name> --update-step N --detail \"...\" --effort small`\n"
+            f'- `{cli_command} plan skip <pattern> --reason "<why>"` to hold work temporarily\n'
             f'- `{cli_command} plan skip --permanent <pattern> --note "<why>"'
             ' --attest "I have reviewed this triage skip against the code and I am not gaming the score'
             ' by suppressing a real defect."`\n'
-            f"- `{cli_command} plan cluster delete <name>` if you skipped everything it contained\n"
+            f"- `{cli_command} plan cluster delete <name>` if every member was permanently skipped\n"
         )
         parts.append(commands)
     else:
@@ -372,8 +373,8 @@ def build_sense_check_value_prompt(
         "1. Re-read the actual code behind each queue target.\n"
         "2. Apply the rubric above, not the raw issue title.\n"
         "3. Tighten any keeper whose steps are too vague, too broad, or too complicated.\n"
-        "4. Permanently skip anything that fails the value test.\n"
-        "5. Delete dead clusters after skipping all their members.\n"
+        "4. Choose temporary deferral or permanent skip according to the reason and the project directive.\n"
+        "5. Delete a cluster only if every member was permanently skipped.\n"
     )
     parts.append(process)
 

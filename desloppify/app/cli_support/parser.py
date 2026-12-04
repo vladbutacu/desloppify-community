@@ -85,9 +85,14 @@ class _NoAbbrevArgumentParser(argparse.ArgumentParser):
 
 def _cli_version_string() -> str:
     """Return the best available CLI version label."""
-    try:
-        version_label = f"desloppify {get_version('desloppify')}"
-    except PackageNotFoundError:
+    for distribution_name in ("desloppify-community", "desloppify"):
+        try:
+            version = get_version(distribution_name)
+        except PackageNotFoundError:
+            continue
+        version_label = f"desloppify {version}"
+        break
+    else:
         version_label = "desloppify (version unknown)"
     return f"{version_label}\nPython {platform.python_version()} at {sys.executable}"
 

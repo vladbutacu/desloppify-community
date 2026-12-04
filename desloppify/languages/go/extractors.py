@@ -10,7 +10,6 @@ import re
 from pathlib import Path
 
 from desloppify.base.discovery.file_paths import resolve_path
-
 from desloppify.base.discovery.source import SourceDiscoveryOptions, find_source_files
 from desloppify.engine.detectors.base import FunctionInfo
 
@@ -23,6 +22,8 @@ _FUNC_DECL_RE = re.compile(
     r"(?:\[[\w,\s~|]+\])?"  # optional type params (generics)
     r"\s*\("
 )
+_GO_RECEIVER_RE = re.compile(r"^func\s+\(\s*\w+\s+(\*?\w+)")
+_GO_PACKAGE_RE = re.compile(r"(?m)^\s*package\s+(\w+)")
 
 
 def find_go_files(path: Path | str) -> list[str]:
@@ -227,8 +228,15 @@ def extract_go_functions(filepath: str) -> list[FunctionInfo]:
         return []
 
     functions: list[FunctionInfo] = []
+    package_match = _GO_PACKAGE_RE.search(content)
+    package_name = package_match.group(1) if package_match else ""
     for match in _FUNC_DECL_RE.finditer(content):
         name = match.group(1)
+        owner = None
+        receiver_match = _GO_RECEIVER_RE.match(match.group(0))
+        if receiver_match:
+            receiver = receiver_match.group(1).lstrip("*")
+            owner = f"{package_name}.{receiver}" if package_name else receiver
         start = match.start()
         start_line = content.count("\n", 0, start) + 1
 
@@ -266,6 +274,7 @@ def extract_go_functions(filepath: str) -> list[FunctionInfo]:
                 normalized=normalized,
                 body_hash=body_hash,
                 params=params,
+                owner=owner,
             )
         )
 

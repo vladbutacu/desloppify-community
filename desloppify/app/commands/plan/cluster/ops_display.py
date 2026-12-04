@@ -76,11 +76,6 @@ def _print_cluster_steps(steps: list[dict] | list[str]) -> None:
         print_step(i, step, colorize_fn=colorize)
 
 
-def _short_member_id(fid: str) -> str:
-    """Shorten an issue ID to its last segment for compact display."""
-    return fid.rsplit("::", 1)[-1]
-
-
 def _print_cluster_members(args: argparse.Namespace, issue_ids: list[str], *, has_steps: bool) -> None:
     print()
     if not issue_ids:
@@ -90,22 +85,21 @@ def _print_cluster_members(args: argparse.Namespace, issue_ids: list[str], *, ha
     # When steps exist, members are audit trail — show compact list only.
     # When no steps, members ARE the work — show full detail.
     if has_steps:
-        short_ids = [_short_member_id(fid) for fid in issue_ids]
         label = f"  Members ({len(issue_ids)}): "
         # Wrap IDs to fit ~100 char lines
         lines: list[str] = []
         current = label
-        for i, sid in enumerate(short_ids):
+        for i, issue_id in enumerate(issue_ids):
             sep = ", " if i > 0 else ""
-            if len(current) + len(sep) + len(sid) > 100 and current != label:
+            if len(current) + len(sep) + len(issue_id) > 100 and current != label:
                 lines.append(current)
-                current = "    " + sid
+                current = "    " + issue_id
             else:
-                current += sep + sid
+                current += sep + issue_id
         lines.append(current)
         for line in lines:
             print(colorize(line, "dim"))
-        print(colorize(f"  Full detail: desloppify show <member-id> --no-budget", "dim"))
+        print(colorize("  Full detail: desloppify show '<full-member-id>' --no-budget", "dim"))
         return
 
     issues = _load_issues_best_effort(args)

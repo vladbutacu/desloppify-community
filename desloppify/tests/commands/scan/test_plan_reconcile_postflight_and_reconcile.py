@@ -529,7 +529,7 @@ class TestReconcilePlanPostScan:
         )
         reconcile_mod.reconcile_plan_post_scan(rt)
 
-        assert loaded_paths[0] == Path("/project/.desloppify/plan.json")
+        assert loaded_paths[0] == Path("/project/.desloppify/plan-python.json")
 
     def test_plan_path_none_when_state_path_none(self, monkeypatch):
         plan = empty_plan()

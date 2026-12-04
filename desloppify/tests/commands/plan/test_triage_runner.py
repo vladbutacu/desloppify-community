@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from desloppify.app.commands.plan.triage.runner import codex_runner
+from desloppify.app.commands.plan.triage.runner import orchestrator_codex_pipeline as pipeline
 from desloppify.app.commands.plan.triage.runner.orchestrator_codex_pipeline_execution import (
     build_reflect_repair_prompt,
 )
-from desloppify.app.commands.plan.triage.runner.stage_prompts import build_stage_prompt
+from desloppify.app.commands.plan.triage.runner.stage_prompts import (
+    build_stage_prompt,
+    cmd_stage_prompt,
+)
 from desloppify.app.commands.plan.triage.runner.stage_validation import (
     build_auto_attestation,
     validate_completion,
@@ -72,6 +78,66 @@ def _make_triage_input(
 
 
 # ---------- Stage prompts ----------
+
+
+def test_staged_pipeline_writes_configured_triage_directive(tmp_path, monkeypatch) -> None:
+    directive = "Preserve behavior.\nTemporarily defer out-of-scope fixes."
+    config = {
+        "transition_messages": {"triage": directive, "execute": "Execution-only directive"}
+    }
+    si = _make_triage_input()
+    issue_id = next(iter(si.review_issues))
+    plan = {"clusters": {"cleanup": {"issue_ids": [issue_id]}}}
+    state = {"work_items": si.review_issues}
+    services = SimpleNamespace(
+        command_runtime=lambda _args: SimpleNamespace(config=config, state=state),
+        load_plan=lambda: plan,
+        collect_triage_input=lambda _plan, _state: si,
+    )
+    monkeypatch.setattr(pipeline, "get_project_root", lambda: tmp_path)
+    monkeypatch.setattr(pipeline, "run_stamp", lambda: "run")
+    monkeypatch.setattr(pipeline, "ensure_triage_started", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "desloppify.app.commands.plan.triage.runner.stage_prompts.load_progression", lambda: []
+    )
+
+    pipeline.run_codex_pipeline(
+        argparse.Namespace(dry_run=True),
+        stages_to_run=list(pipeline.STAGES),
+        services=services,
+    )
+
+    prompts = tmp_path / ".desloppify" / "triage_runs" / "run" / "prompts"
+    expected_prompts = {
+        "strategize.md",
+        "observe_batch_0.md",
+        "reflect.md",
+        "organize.md",
+        "enrich.md",
+        "sense_check_content_0.md",
+        "sense_check_structure.md",
+    }
+    assert expected_prompts <= {path.name for path in prompts.glob("*.md")}
+    for path in prompts.glob("*.md"):
+        prompt = path.read_text(encoding="utf-8")
+        assert directive in prompt, path.name
+        assert "Execution-only directive" not in prompt, path.name
+    organize = (prompts / "organize.md").read_text(encoding="utf-8")
+    assert "plan skip <pattern> --reason" in organize
+    assert "Keep the deferred issue in its cluster for ledger validation." in organize
+
+
+def test_manual_stage_prompt_uses_configured_triage_directive(capsys) -> None:
+    directive = "Preserve behavior."
+    services = SimpleNamespace(
+        command_runtime=lambda _args: SimpleNamespace(
+            config={"transition_messages": {"triage": directive}}, state={}
+        ),
+        load_plan=lambda: {},
+        collect_triage_input=lambda _plan, _state: _make_triage_input(),
+    )
+    cmd_stage_prompt(argparse.Namespace(stage_prompt="reflect"), services=services)
+    assert directive in capsys.readouterr().out
 
 
 def test_build_observe_prompt(tmp_path: Path) -> None:

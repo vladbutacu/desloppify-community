@@ -243,3 +243,17 @@ class TestSecretNameFalsePositives:
         assert len(entries) == 1
         assert entries[0]["detail"]["kind"] == "hardcoded_secret_name"
 
+    def test_fetch_credential_modes_are_not_secrets(self):
+        for mode in ("same-origin", "include", "omit"):
+            assert rules_mod._secret_name_entries(
+                "src/client.ts", 2, f'  credentials: "{mode}",', False
+            ) == []
+
+    def test_other_credential_values_and_assignments_are_checked(self):
+        for path, line in (
+            ("src/client.ts", '  credentials: "example-secret-value",'),
+            ("src/client.ts", '  const credentials = "same-origin";'),
+            ("src/settings.py", '  credentials: "same-origin"'),
+        ):
+            assert len(rules_mod._secret_name_entries(path, 2, line, False)) == 1
+

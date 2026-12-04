@@ -18,6 +18,7 @@ from desloppify.engine._plan.constants import (
 )
 from desloppify.engine._plan.schema import empty_plan, validate_plan
 from desloppify.engine._plan.sync.triage import _inject_pending_triage_stages
+from desloppify.engine._state.filtering import make_issue
 from desloppify.engine.plan_triage import compute_triage_progress
 
 
@@ -77,6 +78,32 @@ def test_cmd_stage_strategize_persists_briefing_and_auto_confirms(monkeypatch, c
     assert "auto-confirmed" in capsys.readouterr().out
 
 
+def test_cmd_stage_strategize_uses_attestation_to_override_objective_backlog() -> None:
+    plan = empty_plan()
+    issue = make_issue(
+        "unused", "src/a.py", "import", tier=2,
+        confidence="high", summary="Unused import", detail={},
+    )
+    plan["queue_order"] = [issue["id"]]
+    plan["plan_start_scores"] = {"strict": 70.0}
+    plan["refresh_state"]["lifecycle_phase"] = "execute"
+    state = {"scan_count": 1, "dimension_scores": {}, "work_items": {issue["id"]: issue}}
+    services = _services(plan, state)
+
+    strategize_mod.cmd_stage_strategize(
+        argparse.Namespace(report=None, attestation=None), services=services,
+    )
+    assert plan["queue_order"] == [issue["id"]]
+    assert plan["epic_triage_meta"]["triage_start_blocked"] == "objective_backlog_mid_cycle"
+
+    strategize_mod.cmd_stage_strategize(
+        argparse.Namespace(report=None, attestation="I reviewed the current objective backlog."),
+        services=services,
+    )
+    assert "triage::strategize" in plan["queue_order"]
+    assert "triage_start_blocked" not in plan["epic_triage_meta"]
+
+
 def test_create_strategic_work_items_preserves_matching_skipped_strategy_id() -> None:
     """Generated reports must not silently revive an explicitly skipped ID."""
     plan = empty_plan()
@@ -131,6 +158,114 @@ def test_create_strategic_work_items_queues_new_strategy_id() -> None:
     validate_plan(plan)
     assert plan["queue_order"] == ["strategy::fresh"]
     assert state["work_items"]["strategy::fresh"]["status"] == "open"
+
+
+def _strategy_recommendation(identifier: str) -> dict:
+    return {
+        "identifier": identifier,
+        "summary": "Updated strategic concern",
+        "priority": "high",
+        "recommendation": "Inspect the current evidence.",
+        "dimensions_affected": ["naming"],
+    }
+
+
+def test_repeated_open_strategy_id_refreshes_content_and_keeps_lifecycle() -> None:
+    evidence = {
+        "status": "open",
+        "created_at": "2026-03-01T00:00:00+00:00",
+        "first_seen": "2026-03-01T00:00:00+00:00",
+        "last_seen": "2026-03-02T00:00:00+00:00",
+        "resolved_at": None,
+        "note": "Earlier assessment",
+        "reopen_count": 2,
+        "resolution_attestation": {"kind": "manual", "text": "Inspected evidence"},
+    }
+    state = {
+        "work_items": {
+            "strategy::audit": {
+                **evidence,
+                "detector": "strategy",
+                "summary": "Earlier recommendation",
+                "detail": {"additional_evidence": "kept"},
+            },
+        }
+    }
+    plan = empty_plan()
+    plan["queue_order"] = ["strategy::audit"]
+
+    strategize_mod._create_strategic_work_items(
+        state, plan, [_strategy_recommendation("audit")]
+    )
+
+    item = state["work_items"]["strategy::audit"]
+    assert {key: item[key] for key in evidence} == evidence
+    assert item["summary"] == "Updated strategic concern"
+    assert item["priority"] == "high"
+    assert item["dimensions_affected"] == ["naming"]
+    assert item["recommendation"] == "Inspect the current evidence."
+    assert item["detail"] == {
+        "additional_evidence": "kept",
+        "dimension": "naming",
+        "recommendation": "Inspect the current evidence.",
+        "source": "strategist",
+    }
+    assert plan["queue_order"] == ["strategy::audit"]
+
+
+def test_repeated_closed_strategy_id_preserves_disposition_and_stays_out_of_queue() -> None:
+    original = {
+        "detector": "strategy",
+        "status": "fixed",
+        "created_at": "2026-03-01T00:00:00+00:00",
+        "resolved_at": "2026-03-02T00:00:00+00:00",
+        "summary": "Earlier strategic concern",
+        "note": "Manually verified",
+        "reopen_count": 3,
+        "resolution_attestation": {"kind": "manual", "text": "Inspected evidence"},
+    }
+    state = {"issues": {"strategy::audit": original.copy()}}
+    plan = empty_plan()
+
+    strategize_mod._create_strategic_work_items(
+        state, plan, [_strategy_recommendation("audit")]
+    )
+
+    assert state["issues"]["strategy::audit"] == original
+    assert state["work_items"]["strategy::audit"] == original
+    assert plan["queue_order"] == []
+
+
+def test_strategy_upsert_keeps_existing_queue_entries_and_exact_ids() -> None:
+    sibling = {"status": "open", "summary": "Independent recommendation"}
+    state = {
+        "work_items": {
+            "strategy::audit": {"status": "open"},
+            "strategy::audit-follow-up": sibling.copy(),
+        }
+    }
+    plan = empty_plan()
+    plan["queue_order"] = [
+        "workflow::communicate-score",
+        "triage::observe",
+        "strategy::audit",
+        "strategy::audit-follow-up",
+        "smells::src/main.py::unused",
+    ]
+    report = [_strategy_recommendation(name) for name in ("audit", "new", "new")]
+
+    for _ in range(2):
+        strategize_mod._create_strategic_work_items(state, plan, report)
+        validate_plan(plan)
+        assert plan["queue_order"] == [
+            "workflow::communicate-score",
+            "triage::observe",
+            "strategy::new",
+            "strategy::audit",
+            "strategy::audit-follow-up",
+            "smells::src/main.py::unused",
+        ]
+        assert state["work_items"]["strategy::audit-follow-up"] == sibling
 
 
 def test_observe_is_blocked_until_strategize_is_recorded(capsys) -> None:

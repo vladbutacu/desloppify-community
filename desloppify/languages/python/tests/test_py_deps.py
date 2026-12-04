@@ -3,6 +3,9 @@
 import textwrap
 from pathlib import Path
 
+from desloppify.base.discovery.source import set_exclusions
+from desloppify.base.runtime_state import make_runtime_context, runtime_scope
+from desloppify.engine.detectors.orphaned import detect_orphaned_files
 from desloppify.languages.python.detectors.deps import (
     build_dep_graph,
     find_python_dynamic_imports,
@@ -33,6 +36,38 @@ def _make_pkg(tmp_path: Path, files: dict[str, str]) -> Path:
 
 
 class TestBasicGraph:
+    def test_importers_from_script_local_package_prevent_orphan_findings(self, tmp_path):
+        project = _make_pkg(tmp_path, {
+            "tools/decide.py": "from decision import legacy_sources\n",
+            "tools/docket.py": "from decision.legacy_sources import build\n",
+            "tools/decision/__init__.py": "",
+            "tools/decision/legacy_sources.py": "def build():\n    return 'legacy'\n",
+        })
+        graph = build_dep_graph(project)
+        library = graph[str((project / "tools/decision/legacy_sources.py").resolve())]
+        assert {Path(importer).name for importer in library["importers"]} == {
+            "decide.py", "docket.py",
+        }
+
+    def test_only_top_level_main_guards_mark_entry_points(self, tmp_path):
+        sources = {
+            "launch.py": 'if __name__ == "__main__":\n    main()\n',
+            "run.py": "if '__main__' == __name__:\n    raise SystemExit(main())\n",
+            "library.py": 'def f():\n    if __name__ == "__main__":\n        return 1\n',
+            "condition.py": 'if __name__ != "__main__":\n    initialize()\n',
+            "documentation.py": 'example = \'if __name__ == "__main__": main()\'\n',
+        }
+        project = _make_pkg(tmp_path, {
+            filename: source + "# source padding\n" * 10
+            for filename, source in sources.items()
+        })
+        graph = build_dep_graph(project)
+        orphans, total = detect_orphaned_files(project, graph, [".py"])
+        assert total == 5
+        assert {Path(entry["file"]).name for entry in orphans} == {
+            "library.py", "condition.py", "documentation.py",
+        }
+
     def test_single_file_no_imports(self, tmp_path):
         pkg = _make_pkg(
             tmp_path,
@@ -347,6 +382,21 @@ class TestEdgeCases:
 
 
 class TestDynamicImportFinder:
+    def test_ignores_default_and_configured_exclusions(self, tmp_path):
+        pkg = _make_pkg(
+            tmp_path,
+            {
+                "loader.py": 'import importlib\nimportlib.import_module("included_plugin")\n',
+                ".venv/loader.py": 'import importlib\nimportlib.import_module("venv_plugin")\n',
+                "generated/loader.py": 'import importlib\nimportlib.import_module("generated_plugin")\n',
+            },
+        )
+        runtime = make_runtime_context()
+        runtime.project_root = tmp_path
+        with runtime_scope(runtime):
+            set_exclusions(["mypkg/generated"])
+            assert find_python_dynamic_imports(pkg, [".py"]) == {"included_plugin"}
+
     def test_finds_importlib_import_module(self, tmp_path):
         """importlib.import_module('foo.bar') should be found."""
         pkg = _make_pkg(

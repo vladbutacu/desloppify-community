@@ -5,6 +5,7 @@ from __future__ import annotations
 from desloppify.engine._plan.cluster_semantics import (
     ACTION_TYPE_MANUAL_FIX,
     EXECUTION_STATUS_ACTIVE,
+    EXECUTION_STATUS_DONE,
     EXECUTION_POLICY_PLANNED_ONLY,
 )
 from desloppify.engine._plan.operations.lifecycle import clear_focus_if_cluster_empty
@@ -18,6 +19,16 @@ def _cluster_or_raise(plan: PlanModel, cluster_name: str) -> Cluster:
     if cluster is None:
         raise ValueError(f"Cluster {cluster_name!r} does not exist")
     return cluster
+
+
+def reactivate_cluster_for_members(cluster: Cluster, restored_ids: set[str]) -> None:
+    """Reopen a completed manual cluster when any queued member is restored."""
+    if (
+        not cluster.get("auto")
+        and cluster.get("execution_status") == EXECUTION_STATUS_DONE
+        and not restored_ids.isdisjoint(cluster.get("issue_ids", []))
+    ):
+        cluster["execution_status"] = EXECUTION_STATUS_ACTIVE
 
 
 def _upsert_cluster_override(
@@ -100,23 +111,29 @@ def add_to_cluster(
 ) -> int:
     """Add issue IDs to a cluster. Returns count added.
 
-    For non-auto clusters, also ensures the issue IDs appear in
+    For non-auto clusters, also ensures unskipped issue IDs appear in
     ``queue_order`` so they're visible in ``desloppify next``.
     """
     ensure_plan_defaults(plan)
     cluster = _cluster_or_raise(plan, cluster_name)
     member_ids: list[str] = cluster["issue_ids"]
     queue_order: list[str] = plan.get("queue_order", [])
+    skipped = plan["skipped"]
     is_manual = not cluster.get("auto")
     count = 0
     now = utc_now()
     for fid in issue_ids:
-        if fid not in member_ids:
+        queue_member = is_manual and fid not in skipped
+        new_member = fid not in member_ids
+        if new_member:
             member_ids.append(fid)
             count += 1
-        # Ensure manual cluster members are in the queue
-        if is_manual and fid not in queue_order:
-            queue_order.append(fid)
+        if queue_member:
+            restored_to_queue = fid not in queue_order
+            if restored_to_queue:
+                queue_order.append(fid)
+            if new_member or restored_to_queue:
+                reactivate_cluster_for_members(cluster, {fid})
         _upsert_cluster_override(
             plan,
             fid,

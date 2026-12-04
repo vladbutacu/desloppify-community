@@ -49,6 +49,7 @@ def run_structural_phase(
     min_loc: int = 40,
     god_rules=None,
     god_extractor_fn=None,
+    flat_dir_file_finder: Callable[[Path], list[str]] | None = None,
 ) -> tuple[list[Issue], dict[str, int]]:
     """Run large/complexity/flat-directory detectors for a language."""
     structural: dict[str, dict[str, Any]] = {}
@@ -102,7 +103,7 @@ def run_structural_phase(
     results = merge_structural_signals(structural, log_fn)
     flat_entries, analyzed_dir_count = detect_flat_dirs(
         path,
-        file_finder=lang.file_finder,
+        file_finder=flat_dir_file_finder or lang.file_finder,
         config=FlatDirDetectionConfig(),
     )
     for entry in flat_entries:

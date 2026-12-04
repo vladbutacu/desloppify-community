@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from desloppify.engine._state.filtering import make_issue
+from desloppify.engine._state.merge import MergeScanOptions, merge_scan
+from desloppify.engine._state.schema import empty_state
 from desloppify.languages.rust.commands import cmd_clippy_warning
 from desloppify.languages.rust.phases import tool_phase_clippy
 from desloppify.languages.rust.support import build_workspace_package_index
@@ -31,15 +34,20 @@ def workspace(tmp_path):
     return tmp_path
 
 
-def diagnostic(filename, *, level="warning", line=1):
+def diagnostic(
+    filename, *, level="warning", line=1, column=None, message="example diagnostic", source=None,
+):
+    span = {"file_name": str(filename), "line_start": line, "is_primary": True}
+    if column is not None:
+        span["column_start"] = column
+    if source is not None:
+        span["text"] = [{"text": source}]
     return json.dumps({
         "reason": "compiler-message",
         "message": {
             "level": level,
-            "message": "example diagnostic",
-            "spans": [{
-                "file_name": str(filename), "line_start": line, "is_primary": True,
-            }],
+            "message": message,
+            "spans": [span],
         },
     })
 
@@ -121,6 +129,118 @@ def test_phase_and_direct_command_keep_partial_findings(workspace, monkeypatch, 
     assert result["status"] == "error"
     assert result["count"] == 1
     assert result["entries"][0]["file"] == "src/lib.rs"
+
+
+def _clippy_phase_entries(workspace, monkeypatch, entries):
+    def runner(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, "\n".join(entries), "")
+
+    monkeypatch.setattr("desloppify.languages.rust.tools.subprocess.run", runner)
+    lang = SimpleNamespace(detector_coverage={}, coverage_warnings=[])
+    return tool_phase_clippy().run(workspace / "a", lang)
+
+
+def _legacy_clippy_warning(line):
+    return make_issue(
+        "clippy_warning",
+        "src/lib.rs",
+        f"clippy_warning::{line}",
+        tier=2,
+        confidence="medium",
+        summary="example diagnostic",
+    )
+
+
+def test_clippy_scan_keeps_saved_identity_and_strict_score_across_line_shifts(workspace, monkeypatch):
+    state = empty_state()
+    options = MergeScanOptions(lang="rust", potentials={"clippy_warning": 1})
+    original = _legacy_clippy_warning(3)
+    original_id = original["id"]
+    merge_scan(state, [original], options)
+    state["work_items"][original_id]["note"] = "Keep this finding's history"
+    previous_strict = state["strict_score"]
+
+    for line in (4, 8):
+        issues, _ = _clippy_phase_entries(
+            workspace, monkeypatch, [diagnostic("a/src/lib.rs", line=line, column=7)],
+        )
+        merge_scan(state, issues, options)
+
+        assert list(state["work_items"]) == [original_id]
+        saved = state["work_items"][original_id]
+        assert saved["status"] == "open"
+        assert saved["note"] == "Keep this finding's history"
+        assert saved["detail"]["line"] == line
+        assert saved["detail"]["column"] == 7
+        assert state["strict_score"] == previous_strict
+
+
+def test_clippy_phase_keeps_distinct_and_repeated_diagnostics_across_line_shifts(workspace, monkeypatch):
+    def issue_ids_by_location(line_shift, column_shift):
+        source = " " * column_shift + "same.unwrap(); also.unwrap();"
+        first = diagnostic("a/src/lib.rs", line=3 + line_shift, column=7 + column_shift, source=source)
+        entries = [
+            first,
+            # Cargo may report the same source warning for more than one target.
+            first,
+            diagnostic("a/src/lib.rs", line=3 + line_shift, column=7 + column_shift),
+            diagnostic(
+                "a/src/lib.rs", line=3 + line_shift, column=7 + column_shift,
+                message="second diagnostic", source=source,
+            ),
+            diagnostic("a/src/lib.rs", line=3 + line_shift, column=15 + column_shift, source=source),
+            diagnostic("a/src/lib.rs", line=6 + line_shift, column=7 + column_shift, source=source),
+        ]
+        if line_shift:
+            entries.reverse()
+        issues, potentials = _clippy_phase_entries(workspace, monkeypatch, entries)
+        assert len(issues) == len({issue["id"] for issue in issues}) == 4
+        assert potentials == {"clippy_warning": 6}
+        return {
+            (
+                issue["detail"]["line"] - line_shift,
+                issue["detail"]["column"] - column_shift,
+                issue["summary"],
+            ): issue["id"]
+            for issue in issues
+        }
+
+    assert issue_ids_by_location(0, 0) == issue_ids_by_location(1, 4)
+
+
+def test_clippy_does_not_reuse_ambiguous_ordinals_when_warning_count_changes(workspace, monkeypatch):
+    def warning_ids(lines):
+        issues, _ = _clippy_phase_entries(
+            workspace,
+            monkeypatch,
+            [diagnostic("a/src/lib.rs", line=line, column=7) for line in lines],
+        )
+        return {issue["id"] for issue in issues}
+
+    before = warning_ids((6, 9))
+    after = warning_ids((4, 7, 10))
+    assert before.isdisjoint(after)
+
+
+def test_clippy_scan_reserves_saved_id_for_same_location_when_a_warning_is_added(workspace, monkeypatch):
+    state = empty_state()
+    original = _legacy_clippy_warning(6)
+    original_id = original["id"]
+    merge_scan(state, [original], MergeScanOptions(lang="rust", potentials={"clippy_warning": 1}))
+    options = MergeScanOptions(lang="rust", potentials={"clippy_warning": 2})
+
+    for shift in (0, 1):
+        issues, _ = _clippy_phase_entries(
+            workspace,
+            monkeypatch,
+            [
+                diagnostic("a/src/lib.rs", line=5 + shift, column=7),
+                diagnostic("a/src/lib.rs", line=6 + shift, column=7),
+            ],
+        )
+        merge_scan(state, issues, options)
+        assert len(state["work_items"]) == 2
+        assert state["work_items"][original_id]["detail"]["line"] == 6 + shift
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "invalid"])

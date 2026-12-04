@@ -398,7 +398,10 @@ def test_guard_allows_front_planned_review_ids_even_if_synthetic_items_render_fi
         },
         "scan_count": 5,
     }
-    _setup_plan(tmp_path, monkeypatch, ["review::a", "review::b", "subjective::naming"])
+    _setup_plan(
+        tmp_path, monkeypatch, ["review::a", "review::b", "subjective::naming"],
+        clusters={"batch": {"issue_ids": ["review::a", "review::b"]}},
+    )
 
     import desloppify.app.commands.resolve.queue_guard as queue_guard_mod
 
@@ -407,7 +410,10 @@ def test_guard_allows_front_planned_review_ids_even_if_synthetic_items_render_fi
         "build_work_queue",
         lambda *_args, **_kwargs: {
             "items": [
-                {"id": "subjective::abstraction_fitness", "kind": "subjective_dimension"},
+                *(
+                    {"id": f"subjective::dimension-{index}", "kind": "subjective_dimension"}
+                    for index in range(8)
+                ),
                 {"id": "review::a", "kind": "issue"},
                 {"id": "review::b", "kind": "issue"},
             ]
@@ -416,3 +422,4 @@ def test_guard_allows_front_planned_review_ids_even_if_synthetic_items_render_fi
 
     blocked = _check_queue_order_guard(state, ["review::a", "review::b"], "fixed")
     assert blocked is False
+    assert _check_queue_order_guard(state, ["batch"], "fixed") is False

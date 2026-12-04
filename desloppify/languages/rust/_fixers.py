@@ -34,12 +34,13 @@ def fix_crate_imports(entries: list[dict], *, dry_run: bool = False) -> FixResul
     """Rewrite same-crate imports to `crate::...`."""
     results: list[dict] = []
     seen_files: set[str] = set()
+    ownership: dict[Path, set[Path]] = {}
     for entry in entries:
         filepath = entry["file"]
         if filepath in seen_files:
             continue
         seen_files.add(filepath)
-        updated, replacements = replace_same_crate_imports(filepath)
+        updated, replacements = replace_same_crate_imports(filepath, ownership=ownership)
         if replacements == 0:
             continue
         absolute = Path(resolve_path(filepath))

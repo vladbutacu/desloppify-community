@@ -9,6 +9,9 @@ import pytest
 
 from desloppify.app.commands.scan.preflight import scan_queue_preflight
 from desloppify.base.exception_sets import CommandError
+from desloppify.base.runtime_state import RuntimeContext, runtime_scope
+from desloppify.engine._plan.persistence import save_plan
+from desloppify.engine._plan.schema import empty_plan
 
 
 def _plan_status(plan=None, *, degraded=False, error_kind=None):
@@ -163,6 +166,24 @@ def test_queue_with_only_subjective_items_allows_scan():
     ):
         mock_state_mod.load_state.return_value = {"issues": {}}
         scan_queue_preflight(args)  # should NOT raise
+
+
+def test_saved_recovered_subjective_only_queue_allows_fresh_scan(tmp_path, monkeypatch):
+    directory = tmp_path / ".desloppify"
+    directory.mkdir()
+    state_file = directory / "state-typescript.json"
+    plan_file = directory / "plan.json"
+    plan = empty_plan()
+    plan["plan_start_scores"] = {"strict": 80.0}
+    plan["queue_order"] = ["subjective::abstraction_fitness"]
+    plan["refresh_state"]["lifecycle_phase"] = "plan"
+    save_plan(plan, plan_file)
+
+    monkeypatch.chdir(tmp_path)
+    with runtime_scope(RuntimeContext(project_root=tmp_path, plan_file=plan_file)):
+        scan_queue_preflight(SimpleNamespace(
+            state=str(state_file), lang="typescript", profile=None, force_rescan=False,
+        ))
 
 
 def test_queue_with_only_workflow_items_allows_scan():

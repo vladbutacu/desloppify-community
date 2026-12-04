@@ -40,6 +40,7 @@ from desloppify.languages.go.review import (
 from desloppify.languages.go._zones import GO_ZONE_RULES
 
 GO_ENTRY_PATTERNS = ["/main.go", "/cmd/"]
+GO_LINT_COMMAND = "golangci-lint run --output.json.path stdout"
 
 class GoConfig(LangConfig):
     """Go language configuration."""
@@ -57,7 +58,7 @@ class GoConfig(LangConfig):
                 DetectorPhase("Structural analysis", phase_structural),
                 make_tool_phase(
                     "golangci-lint",
-                    "golangci-lint run --out-format=json",
+                    GO_LINT_COMMAND,
                     "golangci",
                     "golangci_lint",
                     tier=2,
@@ -117,6 +118,7 @@ __all__ = [
     "register",
     "register_hooks",
     "GO_ENTRY_PATTERNS",
+    "GO_LINT_COMMAND",
     "GO_ZONE_RULES",
     "HOLISTIC_REVIEW_DIMENSIONS",
     "LOW_VALUE_PATTERN",

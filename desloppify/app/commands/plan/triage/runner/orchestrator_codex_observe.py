@@ -18,6 +18,7 @@ from .codex_runner import (
 from .orchestrator_codex_parallel import run_parallel_batches
 from .stage_runner_override import active_stage_runner
 from .stage_prompts import build_observe_batch_prompt
+from .stage_prompts_instruction_shared import with_triage_directive
 
 
 def _noop_log(_msg: str) -> None:
@@ -79,6 +80,7 @@ def run_observe(
     dry_run: bool = False,
     append_run_log=None,
     strategist_briefing: dict | None = None,
+    triage_directive: str = "",
 ) -> TriageStageRunResult:
     """Run observe stage via codex subprocess batches."""
     _log = append_run_log or _noop_log
@@ -100,6 +102,7 @@ def run_observe(
             repo_root=repo_root,
             strategist_guidance=_strategist_guidance_for_batch(strategist_briefing, dims),
         )
+        prompt = with_triage_directive(prompt, triage_directive)
         prompt_file = prompts_dir / f"observe_batch_{i}.md"
         safe_write_text(prompt_file, prompt)
 

@@ -33,6 +33,7 @@ from desloppify.languages.python.detectors import deps as deps_detector_mod
 from desloppify.languages.python.detectors import facade as facade_detector_mod
 from desloppify.languages.python.extractors import detect_passthrough_functions
 from desloppify.languages.python.extractors_classes import extract_py_classes
+from desloppify.languages.python.orphaned_config import PY_ORPHAN_EXTRA_BASENAMES
 from desloppify.state_io import Issue
 
 
@@ -165,7 +166,7 @@ def run_phase_coupling(path: Path, lang: LangRun, *, log_fn) -> tuple[list[Issue
         extensions=lang.extensions,
         options=orphaned_detector_mod.OrphanedDetectionOptions(
             extra_entry_patterns=lang.entry_patterns,
-            extra_barrel_names=lang.barrel_names,
+            extra_barrel_names=lang.barrel_names | PY_ORPHAN_EXTRA_BASENAMES,
             dynamic_import_finder=deps_detector_mod.find_python_dynamic_imports,
         ),
     )

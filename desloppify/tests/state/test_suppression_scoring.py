@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from desloppify.engine._scoring.detection import _iter_scoring_candidates
+from desloppify.engine._scoring.state_integration import _count_issues
 from desloppify.engine._state.filtering import (
     issue_suppression_fingerprint,
+    matched_ignore_pattern,
     open_scope_breakdown,
     remove_ignored_issues,
 )
 from desloppify.engine._state.merge_issues import upsert_issues
-from desloppify.engine._scoring.state_integration import _count_issues
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -276,6 +277,35 @@ class TestUpsertPreservesResolvedStatus:
 
 
 class TestPathIndependentSuppressions:
+    def test_line_numbered_rule_pattern_matches_across_files(self):
+        issue_id = "unused::packages/xjvm/bench/steps.lua::unused_import::6"
+        pattern = "unused::*::unused_import::*"
+
+        assert matched_ignore_pattern(issue_id, "packages/xjvm/bench/steps.lua", [pattern]) == pattern
+
+    def test_coverage_fingerprint_does_not_suppress_other_files(self):
+        issues = [
+            _make_issue(
+                f"test_coverage::{path}::untested_module",
+                detector="test_coverage",
+                file=path,
+            )
+            for path in ("src/CoveredHelper.php", "src/UntestedMigration.php", "src/uncovered.js")
+        ]
+        for issue, lang in zip(issues, ("php", "php", "javascript"), strict=True):
+            issue.update(lang=lang, summary="Untested module", detail={"loc": 44, "importers": 0})
+
+        original, *unrelated = issues
+        pattern = original["id"]
+        metadata = {pattern: {"fingerprints": [issue_suppression_fingerprint(original)]}}
+        assert matched_ignore_pattern(
+            original["id"], original["file"], [pattern], issue=original, ignore_metadata=metadata,
+        ) == pattern
+        for issue in unrelated:
+            assert matched_ignore_pattern(
+                issue["id"], issue["file"], [pattern], issue=issue, ignore_metadata=metadata,
+            ) is None
+
     def test_exact_suppression_metadata_matches_moved_finding(self):
         original = _make_issue(
             "security::src/order.rs::security::hardcoded_secret_name",

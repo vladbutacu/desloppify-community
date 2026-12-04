@@ -22,7 +22,7 @@ from desloppify.base.exception_sets import CommandError
 from desloppify.base.output.fallbacks import log_best_effort_failure
 from desloppify.base.output.terminal import colorize
 from desloppify.base.registry import detector_names, on_detector_registered
-from desloppify.base.runtime_state import runtime_scope
+from desloppify.base.runtime_state import current_runtime_context, runtime_scope
 from desloppify.engine._plan.persistence import plan_path_for_state
 from desloppify.languages import available_langs
 from desloppify.state_io import load_state
@@ -145,6 +145,11 @@ def _resolve_default_path(args: argparse.Namespace) -> None:
                 if saved_path:
                     args.path = str((runtime_root / saved_path).resolve())
                     return
+                if saved.get("last_scan"):
+                    # Legacy states may have a completed scan but no recorded
+                    # scope. Such scans used the project root by default.
+                    args.path = str(runtime_root.resolve())
+                    return
         except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
             log_best_effort_failure(logger, "resolve default review path from saved state", exc)
     lang = resolve_lang(args)
@@ -159,10 +164,21 @@ def _resolve_default_path(args: argparse.Namespace) -> None:
 def _load_shared_runtime(args: argparse.Namespace) -> None:
     """Load config/state and attach shared objects to parsed args."""
     config = load_config()
-
+    _apply_persisted_exclusions(args, config)
+    if not getattr(args, "lang", None):
+        lang = resolve_lang(args)
+        if lang is not None:
+            args.lang = lang.name
+    _resolve_default_path(args)
     state_file = state_path(args)
     state = load_state(state_file)
-    _apply_persisted_exclusions(args, config)
+    runtime_context = current_runtime_context()
+    runtime_context.state_file = Path(state_file) if state_file is not None else None
+    runtime_context.plan_file = (
+        plan_path_for_state(runtime_context.state_file)
+        if runtime_context.state_file is not None
+        else None
+    )
 
     args.runtime = CommandRuntime(config=config, state=state, state_path=state_file)
 
@@ -284,7 +300,6 @@ def main() -> None:
                 handler = _resolve_handler(args.command)
                 handler(args)
             else:
-                _resolve_default_path(args)
                 _load_shared_runtime(args)
                 handler = _resolve_handler(args.command)
                 handler(args)

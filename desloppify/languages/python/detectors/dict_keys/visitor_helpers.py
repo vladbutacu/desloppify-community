@@ -15,22 +15,22 @@ from desloppify.languages.python.detectors.dict_keys import (
 )
 
 
-def mark_returned_or_passed(visitor, node: ast.expr) -> None:
+def mark_returned_or_passed(visitor, node: ast.expr, *, mutation_line: int | None = None) -> None:
     """Mark a tracked dict expression as escaped via return/call boundary."""
     if isinstance(node, ast.Tuple):
         for elt in node.elts:
-            mark_returned_or_passed(visitor, elt)
+            mark_returned_or_passed(visitor, elt, mutation_line=mutation_line)
         return
     if isinstance(node, ast.List | ast.Set):
         for elt in node.elts:
-            mark_returned_or_passed(visitor, elt)
+            mark_returned_or_passed(visitor, elt, mutation_line=mutation_line)
         return
     if isinstance(node, ast.Dict):
         for key in node.keys:
             if key is not None:
-                mark_returned_or_passed(visitor, key)
+                mark_returned_or_passed(visitor, key, mutation_line=mutation_line)
         for value in node.values:
-            mark_returned_or_passed(visitor, value)
+            mark_returned_or_passed(visitor, value, mutation_line=mutation_line)
         return
     name = _get_name(node)
     if not name:
@@ -38,6 +38,8 @@ def mark_returned_or_passed(visitor, node: ast.expr) -> None:
     tracked = visitor._get_tracked(name)
     if tracked:
         tracked.returned_or_passed = True
+        if mutation_line is not None:
+            tracked.possible_mutation_at = min(tracked.possible_mutation_at or mutation_line, mutation_line)
 
 
 def mark_assignment_escape(visitor, targets: list[ast.expr], value: ast.expr) -> None:
@@ -130,12 +132,16 @@ def dict_source_provenance(
 
 def record_call_interactions(visitor, node: ast.Call) -> None:
     """Update tracked dict read/write metadata from a call expression."""
+    mutation_line = node.lineno
+    if isinstance(node.func, ast.Name) and node.func.id == "dict":
+        mutation_line = None
     if isinstance(node.func, ast.Attribute):
         name = _get_name(node.func.value)
         method = node.func.attr
         if name:
             tracked = visitor._get_tracked(name)
             if tracked:
+                mutation_line = None
                 if method in ("get", "pop", "__getitem__", "__contains__"):
                     if node.args:
                         key = _get_str_key(node.args[0])
@@ -178,7 +184,7 @@ def record_call_interactions(visitor, node: ast.Call) -> None:
                     tracked.bulk_read = True
 
     for arg in node.args:
-        mark_returned_or_passed(visitor, arg)
+        mark_returned_or_passed(visitor, arg, mutation_line=mutation_line)
     for kw in node.keywords:
         if kw.arg is None:
             name = _get_name(kw.value)
@@ -187,7 +193,7 @@ def record_call_interactions(visitor, node: ast.Call) -> None:
                 if tracked:
                     tracked.has_star_unpack = True
         else:
-            mark_returned_or_passed(visitor, kw.value)
+            mark_returned_or_passed(visitor, kw.value, mutation_line=mutation_line)
 
 
 def analyze_scope_issues(
@@ -247,6 +253,11 @@ def analyze_scope_issues(
                 )
 
         phantom_keys = set() if tracked.keyset_is_open else read_keys - written_keys
+        if tracked.possible_mutation_at is not None:
+            phantom_keys = {
+                key for key in phantom_keys
+                if tracked.reads[key][0] < tracked.possible_mutation_at
+            }
         for key in sorted(phantom_keys):
             line = tracked.reads[key][0]
             issues.append(
@@ -306,6 +317,10 @@ def analyze_scope_issues(
             read_lines = tracked.reads.get(key, [])
             for idx in range(len(write_lines) - 1):
                 first, second = write_lines[idx], write_lines[idx + 1]
+                if visitor.statement_blocks.get(first) != visitor.statement_blocks.get(second):
+                    continue
+                if tracked.possible_mutation_at is not None and first < tracked.possible_mutation_at <= second:
+                    continue
                 has_read_between = any(first < read <= second for read in read_lines)
                 if not has_read_between:
                     issues.append(

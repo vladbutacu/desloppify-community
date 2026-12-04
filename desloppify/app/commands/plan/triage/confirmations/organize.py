@@ -15,6 +15,7 @@ from ..review_coverage import (
     triage_coverage,
 )
 from ..services import TriageServices, default_triage_services
+from ..stages.helpers import scoped_manual_clusters_with_issues, triage_scoped_plan
 from ..validation.enrich_checks import (
     _cluster_file_overlaps,
     _clusters_with_directory_scatter,
@@ -38,7 +39,7 @@ def _require_enriched_clusters(plan: dict, state: dict | None = None) -> bool:
     for name, missing in gaps:
         print(colorize(f"    {name}: missing {', '.join(missing)}", "yellow"))
     print(colorize("  Every cluster needs at least one action step; related issues may share a step.", "dim"))
-    print(colorize('  Fix: desloppify plan cluster update <name> --steps "step1"', "dim"))
+    print(colorize('  Fix: desloppify plan cluster update <name> --add-step "step1"', "dim"))
     return False
 
 
@@ -153,18 +154,17 @@ def confirm_organize(
     _print_reflect_activity_summary(plan, stages)
 
     print(colorize("\n  Plan:", "bold"))
-    show_plan_summary(plan, state)
+    scoped_plan = triage_scoped_plan(plan, state)
+    show_plan_summary(scoped_plan, state)
 
-    organize_clusters = [
-        name for name in plan.get("clusters", {}) if not plan["clusters"][name].get("auto")
-    ]
+    organize_clusters = scoped_manual_clusters_with_issues(plan, state)
     if not _require_enriched_clusters(plan, state):
         return
     if not _require_clustered_review_issues(plan, state):
         return
 
-    _print_cluster_shape_warnings(plan)
-    all_clusters = plan.get("clusters", {})
+    _print_cluster_shape_warnings(scoped_plan)
+    all_clusters = scoped_plan.get("clusters", {})
     _print_orphaned_cluster_notes(all_clusters)
 
     organized, total, _ = triage_coverage(plan, open_review_ids=open_review_ids_from_state(state))

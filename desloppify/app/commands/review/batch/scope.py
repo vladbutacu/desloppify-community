@@ -16,6 +16,16 @@ from desloppify.intelligence.review.feedback_contract import (
 _SUPPORTED_RUNNERS = {"codex", "opencode", "rovodev"}
 
 
+def require_subprocess_runner(runner: str) -> None:
+    if runner.strip().lower() == "claude":
+        raise CommandError(
+            "Claude batches run in your Claude Code session. Use "
+            "`desloppify review --run-batches --dry-run` to prepare prompts, "
+            "save each batch's JSON to results/batch-N.raw.txt in the generated run directory, "
+            "then run `desloppify review --import-run <run-dir> --scan-after-import`."
+        )
+
+
 def validate_runner(runner: str, *, colorize_fn) -> None:
     """Validate review batch runner."""
     if runner in _SUPPORTED_RUNNERS:

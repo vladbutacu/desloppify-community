@@ -126,11 +126,11 @@ def _parse_pyflakes_lines(
     return entries
 
 
-def detect_unused(path: Path, category: str = "all") -> tuple[list[dict], int]:
+def detect_unused(path: Path, category: str = "all") -> tuple[list[dict], int | None]:
     """Detect unused imports and variables using ruff.
 
     Falls back to pyflakes if ruff is not available.
-    Returns (entries, total_statements_checked).
+    Returns entries and the number of files checked, or None for unavailable analysis.
     """
     total_files = len(find_py_files(path))
 
@@ -142,7 +142,7 @@ def detect_unused(path: Path, category: str = "all") -> tuple[list[dict], int]:
     if entries is not None:
         return entries, total_files
 
-    return [], total_files
+    return [], None
 
 
 def _try_ruff(path: Path, category: str) -> list[dict] | None:
@@ -193,7 +193,7 @@ def _try_ruff(path: Path, category: str) -> list[dict] | None:
     if result.returncode not in (0, 1):
         return None
     if not result.stdout.strip():
-        return []
+        return [] if result.returncode == 0 else None
 
     try:
         diagnostics = json.loads(result.stdout)
@@ -219,6 +219,8 @@ def _try_pyflakes(path: Path, category: str) -> list[dict] | None:
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return None
 
+    if result.returncode not in (0, 1) or (result.returncode == 1 and not result.stdout.strip()):
+        return None
     exclusions = _get_exclusions()
     lines = (result.stdout + result.stderr).splitlines()
     return _parse_pyflakes_lines(lines, category=category, exclusions=exclusions)

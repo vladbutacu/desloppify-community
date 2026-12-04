@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -80,6 +81,11 @@ def ts_build_dep_graph(
     if not spec.import_query or not spec.resolve_import:
         return {}
 
+    if spec.grammar == "java":
+        from .resolver_cache import read_jvm_module_source_roots
+
+        read_jvm_module_source_roots.cache_clear()
+
     parser, language = _get_parser(spec.grammar)
     if spec.grammar == "kotlin":
         from .kotlin import build_kotlin_graph
@@ -97,6 +103,12 @@ def ts_build_dep_graph(
     # missing edges in environments where CWD is anywhere else.
     absolute_file_list = [resolve_path(f) for f in file_list]
     file_set = set(absolute_file_list)
+    resolve_import = spec.resolve_import
+    if spec.grammar == "java":
+        from .resolvers_backend import resolve_java_import
+
+        if resolve_import is resolve_java_import:
+            resolve_import = partial(resolve_import, allowed_files=file_set)
     graph: dict[str, dict[str, Any]] = {}
     php_symbols: dict[str, PhpClassSymbols] = {}
 
@@ -141,7 +153,7 @@ def ts_build_dep_graph(
                 ).strip("\"'`")
                 import_text = f"{prefix_text}\\{import_text}"
 
-            resolved = spec.resolve_import(import_text, filepath, scan_path)
+            resolved = resolve_import(import_text, filepath, scan_path)
             if resolved is None:
                 continue
 

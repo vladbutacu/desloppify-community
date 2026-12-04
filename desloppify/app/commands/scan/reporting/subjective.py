@@ -235,6 +235,8 @@ def subjective_integrity_followup(
     )
     if explicit_notice is not None:
         return explicit_notice
+    if status == "disabled":
+        return None
 
     at_target = _at_target_entries(
         subjective_entries,

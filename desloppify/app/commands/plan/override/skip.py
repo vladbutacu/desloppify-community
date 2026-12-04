@@ -226,8 +226,7 @@ def cmd_plan_skip(args: argparse.Namespace) -> None:
     issue_ids = [issue_id for issue_id in issue_ids
                  if inventory.get(issue_id, {}).get("status") not in {"fixed", "auto_resolved"}]
     if not issue_ids:
-        print(colorize("  No matching issues found.", "yellow"))
-        return
+        raise CommandError("No matching issues found.")
 
     _warn_or_block_bulk_skip(issue_ids, confirm=bool(getattr(args, "confirm", False)))
 

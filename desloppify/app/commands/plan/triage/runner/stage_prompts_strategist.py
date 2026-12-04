@@ -45,6 +45,9 @@ def build_strategist_prompt(
         ),
         "",
         "## Structured History",
+        "Execution counts describe issue references in resolve, skip, and done events. "
+        "A done event may refer to an issue already counted in a resolve event. "
+        "Commit counts and assessment requests describe separate activity.",
         _json_block(strategist_input.to_prompt_payload()),
         "",
         "## Anti-Pattern Checklist",

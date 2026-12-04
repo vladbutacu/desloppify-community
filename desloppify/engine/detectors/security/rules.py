@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PurePath
 from typing import Any
 
 from desloppify.base.discovery.file_paths import rel
@@ -30,6 +31,9 @@ from desloppify.engine.detectors.patterns.security import (
 from desloppify.engine.detectors.patterns.security import (
     is_placeholder as _is_placeholder,
 )
+
+_FETCH_CREDENTIAL_MODES = {"include", "omit", "same-origin"}
+_JS_TS_SUFFIXES = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
 
 
 @dataclass(frozen=True)
@@ -107,6 +111,13 @@ def _secret_name_entries(
         var_name = secret_match.group(1)
         value = secret_match.group(3)
         if not _SECRET_NAMES.search(var_name):
+            continue
+        if (
+            var_name == "credentials"
+            and value in _FETCH_CREDENTIAL_MODES
+            and PurePath(filepath).suffix in _JS_TS_SUFFIXES
+            and line[secret_match.end(1):secret_match.start(2)].strip() == ":"
+        ):
             continue
         if _is_env_lookup(line):
             continue

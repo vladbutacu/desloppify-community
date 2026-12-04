@@ -812,6 +812,37 @@ class TestDetectorSemanticCorrections:
         assert issue["status"] == "open"
         assert "resolution_attestation" not in issue
 
+    def test_canonical_false_positive_is_applied_before_score_history(self):
+        issue_id = "test_coverage::tool.py"
+        state = empty_state()
+        state["issues"][issue_id] = _make_raw_issue(
+            issue_id,
+            detector="test_coverage",
+            file="tool.py",
+            lang="python",
+        )
+        current = _make_raw_issue(
+            issue_id,
+            detector="test_coverage",
+            file="tool.py",
+            lang="python",
+        )
+
+        merge_scan(
+            state,
+            [current],
+            MergeScanOptions(
+                lang="python",
+                scan_path=".",
+                potentials={"test_coverage": 4},
+                canonical_false_positive_ids=frozenset({issue_id}),
+            ),
+        )
+
+        assert state["issues"][issue_id]["status"] == "false_positive"
+        assert state["scan_history"][-1]["strict_score"] == state["strict_score"]
+        assert state["scan_history"][-1]["objective_score"] == state["objective_score"]
+
 
 # ---------------------------------------------------------------------------
 # #53: Wontfix auto-resolution via potentials (ran_detectors)
@@ -958,6 +989,52 @@ class TestWontfixAutoResolution:
 
         assert diff["auto_resolved"] == 0
         assert st["issues"]["det::src/a.py::old"]["status"] == "open"
+
+    def test_unconfirmed_potential_preserves_failed_detector_score_until_clean_scan(self):
+        st = empty_state()
+        issue = _make_raw_issue(
+            "boilerplate_duplication::src/a.py::cluster",
+            detector="boilerplate_duplication",
+            file="src/a.py",
+            lang="python",
+        )
+        initial = merge_scan(
+            st,
+            [issue],
+            MergeScanOptions(
+                lang="python",
+                potentials={"boilerplate_duplication": 60},
+            ),
+        )
+        preserved_score = st["overall_score"]
+        assert preserved_score < 100
+
+        merge_scan(
+            st,
+            [],
+            MergeScanOptions(
+                lang="python",
+                potentials={"boilerplate_duplication": 60},
+                unconfirmed_potentials={"boilerplate_duplication": 60},
+            ),
+        )
+
+        assert st["potentials"]["python"]["boilerplate_duplication"] == 60
+        assert st["overall_score"] == preserved_score
+        assert st["issues"][issue["id"]]["status"] == "open"
+
+        merge_scan(
+            st,
+            [],
+            MergeScanOptions(
+                lang="python",
+                potentials={"boilerplate_duplication": 0},
+            ),
+        )
+
+        assert st["potentials"]["python"]["boilerplate_duplication"] == 0
+        assert st["issues"][issue["id"]]["status"] == "auto_resolved"
+        assert st["overall_score"] > preserved_score
 
     def test_wontfix_stays_wontfix_when_some_issues_remain(self):
         """Wontfix issues stay wontfix even when other issues remain open."""

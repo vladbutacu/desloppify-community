@@ -92,7 +92,7 @@ class TestRenderJudgmentFindingsSection:
             },
         }
         result = render_judgment_findings_section(batch)
-        assert "desloppify show naming --no-budget" in result
+        assert "desloppify show naming --no-budget --findings-only" in result
         assert "# 12 findings" in result
         assert "# 4 findings" in result
         assert "# 8 findings" in result

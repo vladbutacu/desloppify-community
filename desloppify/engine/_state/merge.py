@@ -157,6 +157,7 @@ class MergeScanOptions:
     canonical_false_positive_ids: frozenset[str] = frozenset()
     exclude: tuple[str, ...] = ()
     potentials: dict[str, int] | None = None
+    unconfirmed_potentials: dict[str, int] | None = None
     merge_potentials: bool = False
     codebase_metrics: dict[str, Any] | None = None
     include_slow: bool = True
@@ -225,6 +226,7 @@ def merge_scan(
 
     ran_detectors = (
         set(resolved_options.potentials.keys())
+        - set((resolved_options.unconfirmed_potentials or {}).keys())
         if resolved_options.potentials is not None
         else None
     )

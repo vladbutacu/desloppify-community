@@ -7,13 +7,16 @@ from pathlib import Path
 
 from desloppify.base.discovery.file_paths import resolve_path
 from desloppify.languages.rust.support import (
+    _mask_rust_string_literals_preserve_lines,
     describe_rust_file,
     find_rust_files,
     has_public_api_markers,
     is_publishable_package,
+    read_library_crate_name,
     read_text_or_none,
     strip_rust_comments,
 )
+from desloppify.languages.rust.cargo_targets import exclusive_library_modules
 
 from ._shared import (
     _ENUM_VARIANT_RE,
@@ -31,7 +34,6 @@ from ._shared import (
     _has_public_panic_path,
     _has_python_binding_attrs,
     _has_thread_assertion,
-    _is_internal_module,
     _is_library_api_file,
     _is_test_content,
     _iter_public_functions,
@@ -40,31 +42,46 @@ from ._shared import (
     _looks_like_ffi_surface,
     _looks_like_plain_getter,
     _should_skip_future_proofing,
-    _starts_with_same_crate_import,
 )
+
+
+def _library_import_name(source: Path, cache: dict[Path, set[Path]]) -> str | None:
+    context = describe_rust_file(source)
+    package = context.manifest_dir
+    if package not in cache:
+        cache[package] = exclusive_library_modules(package)
+    if context.source_file not in cache[package]:
+        return None
+    return read_library_crate_name(package)
+
+
+def _same_crate_imports(content: str, crate_name: str) -> list[re.Match[str]]:
+    stripped = strip_rust_comments(content, preserve_lines=True)
+    masked = _mask_rust_string_literals_preserve_lines(stripped)
+    return [
+        match for match in _USE_STATEMENT_RE.finditer(masked)
+        if match.group(1).startswith(f"{crate_name}::")
+    ]
 
 
 def detect_import_hygiene(path: Path) -> tuple[list[dict], int]:
     """Flag same-crate imports that should use `crate::...`."""
     entries: list[dict] = []
     files = find_rust_files(path)
+    ownership: dict[Path, set[Path]] = {}
     for filepath in files:
         absolute = Path(resolve_path(filepath))
         content = read_text_or_none(absolute)
         if content is None:
             continue
 
-        context = describe_rust_file(absolute)
-        crate_name = context.crate_name
-        if not crate_name or not _is_internal_module(context):
+        crate_name = _library_import_name(absolute, ownership)
+        if not crate_name:
             continue
 
-        stripped = strip_rust_comments(content, preserve_lines=True)
-        for match in _USE_STATEMENT_RE.finditer(stripped):
-            statement = match.group(1).strip()
-            if not _starts_with_same_crate_import(statement, crate_name):
-                continue
-            line = _line_number(stripped, match.start())
+        for match in _same_crate_imports(content, crate_name):
+            statement = content[match.start(1):match.end(1)].strip()
+            line = _line_number(content, match.start())
             entries.append(
                 _entry(
                     absolute,
@@ -271,30 +288,26 @@ def detect_thread_safety_contracts(path: Path) -> tuple[list[dict], int]:
     return entries, len(find_rust_files(path))
 
 
-def replace_same_crate_imports(filepath: str) -> tuple[str, int]:
+def replace_same_crate_imports(
+    filepath: str, *, ownership: dict[Path, set[Path]] | None = None,
+) -> tuple[str, int]:
     """Rewrite `use my_crate::...` imports to `use crate::...` in one file."""
     absolute = Path(resolve_path(filepath))
-    context = describe_rust_file(absolute)
-    crate_name = context.crate_name
-    if not crate_name or not _is_internal_module(context):
-        return read_text_or_none(absolute) or "", 0
-
     content = read_text_or_none(absolute)
     if content is None:
         return "", 0
+    crate_name = _library_import_name(absolute, ownership if ownership is not None else {})
+    if not crate_name:
+        return content, 0
 
-    replacements = 0
-
-    def repl(match: re.Match[str]) -> str:
-        nonlocal replacements
-        statement = match.group(1)
-        count = statement.count(f"{crate_name}::")
-        if count == 0:
-            return match.group(0)
-        replacements += count
-        return match.group(0).replace(f"{crate_name}::", "crate::")
-
-    return _USE_STATEMENT_RE.sub(repl, content), replacements
+    matches = _same_crate_imports(content, crate_name)
+    pieces: list[str] = []
+    start = 0
+    for match in matches:
+        pieces.extend((content[start:match.start(1)], "crate"))
+        start = match.start(1) + len(crate_name)
+    pieces.append(content[start:])
+    return "".join(pieces), len(matches)
 
 
 __all__ = [

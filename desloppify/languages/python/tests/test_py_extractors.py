@@ -25,6 +25,22 @@ def _write_py(tmp_path: Path, code: str, filename: str = "test_mod.py") -> str:
 
 
 class TestExtractPyFunctions:
+    def test_function_shaped_string_contents_do_not_create_functions(self, tmp_path):
+        source = tmp_path / "example.py"
+        source.write_text(
+            "def selftest():\n"
+            "    fixture = '''\n"
+            "def pretend(a):\n"
+            "    result = a + 1\n"
+            "    return result\n"
+            "'''\n"
+            "    assert fixture\n",
+        )
+        functions = extract_py_functions(str(source))
+        assert [(fn.name, fn.line, fn.end_line) for fn in functions] == [
+            ("selftest", 1, 7),
+        ]
+
     def test_simple_function(self, tmp_path):
         fp = _write_py(
             tmp_path,

@@ -7,17 +7,20 @@ from desloppify.languages._framework.treesitter import JS_SPEC
 from desloppify.languages.javascript import test_coverage as js_test_coverage
 from desloppify.languages.javascript._zones import JS_ZONE_RULES
 
+ESLINT_COMMAND = "npx eslint . --format json --no-error-on-unmatched-pattern"
+ESLINT_FIX_COMMAND = "npx eslint . --fix --no-error-on-unmatched-pattern"
+
 cfg = generic_lang(
     name="javascript",
     extensions=[".js", ".jsx", ".mjs", ".cjs"],
     tools=[
         {
             "label": "ESLint",
-            "cmd": "npx eslint . --format json --no-error-on-unmatched-pattern 2>/dev/null",
+            "cmd": ESLINT_COMMAND,
             "fmt": "eslint",
             "id": "eslint_warning",
             "tier": 2,
-            "fix_cmd": "npx eslint . --fix --no-error-on-unmatched-pattern 2>/dev/null",
+            "fix_cmd": ESLINT_FIX_COMMAND,
         },
     ],
     exclude=["node_modules", "dist", "build", ".next", "coverage"],
@@ -35,4 +38,6 @@ __all__ = [
     "generic_lang",
     "JS_SPEC",
     "JS_ZONE_RULES",
+    "ESLINT_COMMAND",
+    "ESLINT_FIX_COMMAND",
 ]

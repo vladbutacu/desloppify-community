@@ -726,12 +726,13 @@ def resolve_mod_declaration(
     *,
     declared_path: str | None = None,
     production_index: RustProductionFileIndex | None = None,
+    crate_root: bool = False,
 ) -> str | None:
     """Resolve `mod foo;` to `foo.rs` or `foo/mod.rs` relative to the file's module dir."""
     source = Path(resolve_path(str(source_file))).resolve()
     base_dir = (
         source.parent
-        if source.name in {"lib.rs", "main.rs", "mod.rs", "build.rs"}
+        if crate_root or source.name in {"lib.rs", "main.rs", "mod.rs", "build.rs"}
         else source.with_suffix("")
     )
     candidates: list[Path] = []

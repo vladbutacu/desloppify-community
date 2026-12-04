@@ -6,6 +6,9 @@ import ast
 import logging
 from pathlib import Path
 
+from desloppify.base.discovery.paths import get_project_root
+from desloppify.base.discovery.source import find_py_files
+
 from .deps_resolution import resolve_absolute_import, try_resolve_path
 
 logger = logging.getLogger(__name__)
@@ -210,7 +213,9 @@ def find_python_dynamic_imports(path: Path, extensions: list[str]) -> set[str]:
 
     del extensions
     targets: set[str] = set()
-    for py_file in path.rglob("*.py"):
+    project_root = get_project_root()
+    for filepath in find_py_files(path):
+        py_file = project_root / filepath
         try:
             tree = ast.parse(py_file.read_text(), filename=str(py_file))
         except (SyntaxError, UnicodeDecodeError, OSError) as exc:

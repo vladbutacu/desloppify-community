@@ -152,6 +152,42 @@ def _subjective_reset_dimensions(*, lang_name: str | None = None) -> tuple[str, 
     return resettable_default_dimensions(lang_name=lang_name)
 
 
+def _retain_reduced_detector_potentials(
+    runtime: ScanRuntime,
+    potentials: dict[str, object],
+    *,
+    scan_path: str,
+) -> tuple[dict[str, object], dict[str, int]]:
+    """Retain prior scoring weight for failed detectors in the same scan scope."""
+    if runtime.lang is None or runtime.state.get("scan_path") != scan_path:
+        return potentials, {}
+
+    detector_coverage = getattr(runtime.lang, "detector_coverage", {})
+    all_potentials = runtime.state.get("potentials", {})
+    previous = (
+        all_potentials.get(runtime.lang.name)
+        if isinstance(all_potentials, dict)
+        else None
+    )
+    if not isinstance(detector_coverage, dict) or not isinstance(previous, dict):
+        return potentials, {}
+
+    retained: dict[str, int] = {}
+    merged = dict(potentials)
+    for detector, coverage in detector_coverage.items():
+        denominator = previous.get(detector)
+        if (
+            detector not in merged
+            and isinstance(coverage, dict)
+            and coverage.get("status") == "reduced"
+            and isinstance(denominator, int)
+            and not isinstance(denominator, bool)
+        ):
+            merged[detector] = denominator
+            retained[detector] = denominator
+    return merged, retained
+
+
 @dataclass
 class ScanRuntime:
     """Resolved runtime context for a single scan invocation."""
@@ -442,6 +478,11 @@ def merge_scan_results(
 ) -> ScanMergeResult:
     """Merge issues into persistent state and return diff + previous score snapshot."""
     scan_path_rel = rel(str(runtime.path))
+    potentials, unconfirmed_potentials = _retain_reduced_detector_potentials(
+        runtime,
+        potentials,
+        scan_path=scan_path_rel,
+    )
     prev_scan_path = runtime.state.get("scan_path")
     path_changed = prev_scan_path is not None and prev_scan_path != scan_path_rel
 
@@ -469,7 +510,12 @@ def merge_scan_results(
             force_resolve=getattr(runtime.args, "force_resolve", False),
             canonical_false_positive_ids=load_scan_false_positive_skip_ids(runtime.state_path),
             exclude=get_exclusions(),
-            potentials=potentials,
+            potentials={
+                key: value
+                for key, value in potentials.items()
+                if isinstance(value, int) and not isinstance(value, bool)
+            },
+            unconfirmed_potentials=unconfirmed_potentials,
             codebase_metrics=codebase_metrics,
             include_slow=runtime.effective_include_slow,
             ignore=runtime.config.get("ignore", []),

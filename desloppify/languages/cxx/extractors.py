@@ -47,6 +47,28 @@ _FUNC_DECL_RE = re.compile(
 )
 _COMMENT_BLOCK_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 _COMMENT_LINE_RE = re.compile(r"//.*?$", re.MULTILINE)
+_QUALIFIED_OWNER_RE = re.compile(r"((?:[A-Za-z_]\w*::)+)$")
+_CXX_CONTROL_KEYWORDS = frozenset({"if", "for", "while", "switch", "catch"})
+_CXX_BUILTIN_TYPE_WORDS = frozenset(
+    {
+        "auto",
+        "bool",
+        "char",
+        "char8_t",
+        "char16_t",
+        "char32_t",
+        "double",
+        "float",
+        "int",
+        "long",
+        "short",
+        "signed",
+        "unsigned",
+        "void",
+        "volatile",
+        "wchar_t",
+    }
+)
 
 
 def find_cxx_files(path: Path | str) -> list[str]:
@@ -83,14 +105,20 @@ def _extract_params(param_str: str) -> list[str]:
         token = raw.strip().split("=")[0].strip()
         if not token:
             continue
-        parts = [
-            part for part in token.replace("&", " ").replace("*", " ").split() if part
-        ]
-        if not parts:
-            continue
-        name = parts[-1]
-        if re.fullmatch(r"[A-Za-z_]\w*", name):
-            params.append(name)
+        parameter_name = re.search(r"\s+([A-Za-z_]\w*)$", token)
+        words = re.findall(r"[A-Za-z_]\w*", token)
+        has_only_builtin_type_words = bool(words) and all(
+            word in _CXX_BUILTIN_TYPE_WORDS or word == "const" for word in words
+        )
+        if parameter_name and not has_only_builtin_type_words:
+            type_text = token[: parameter_name.start()].strip()
+        else:
+            type_text = token
+        if "*" not in type_text and "&" not in type_text:
+            type_text = re.sub(r"^(?:const|volatile)\s+", "", type_text)
+            type_text = re.sub(r"\s+(?:const|volatile)$", "", type_text)
+        if type_text:
+            params.append(" ".join(type_text.split()))
     return params
 
 
@@ -112,7 +140,17 @@ def extract_cxx_functions(filepath: str) -> list[FunctionInfo]:
 
     functions: list[FunctionInfo] = []
     for match in _FUNC_DECL_RE.finditer(content):
-        name = match.group(1).split("::")[-1]
+        name = match.group(1)
+        owner = None
+        owner_match = _QUALIFIED_OWNER_RE.search(
+            content[match.start() : match.start(1)]
+        )
+        if owner_match:
+            owner = owner_match.group(1).removesuffix("::")
+        elif "::" in name:
+            owner, name = name.rsplit("::", 1)
+        if name.split("::")[-1] in _CXX_CONTROL_KEYWORDS:
+            continue
         start = match.start()
         start_line = content.count("\n", 0, start) + 1
         open_pos = match.end() - 1
@@ -137,6 +175,7 @@ def extract_cxx_functions(filepath: str) -> list[FunctionInfo]:
                     usedforsecurity=False,
                 ).hexdigest(),
                 params=_extract_params(match.group(2)),
+                owner=owner,
             )
         )
 

@@ -87,15 +87,15 @@ def run_app_merge(monkeypatch, tmp_path):
     return state, plan, deepcopy(issue), run
 
 
-def test_active_canonical_false_positive_stays_fresh_and_reopen_count_retained(
+def test_active_canonical_false_positive_stays_fresh_without_reopen(
     run_app_merge,
 ):
     state, plan, current, run = run_app_merge
-    for count in (1, 2):
+    for _ in range(2):
         result = run([current])
-        assert result.diff["reopened"] == 1
+        assert result.diff["reopened"] == 0
         assert state["work_items"][current["id"]]["status"] == "false_positive"
-        assert state["work_items"][current["id"]]["reopen_count"] == count
+        assert state["work_items"][current["id"]].get("reopen_count", 0) == 0
         assert not state["subjective_assessments"]["design_coherence"].get(
             "needs_review_refresh"
         )
@@ -170,7 +170,7 @@ def test_first_absence_verification_stales_despite_canonical_skip(run_app_merge)
     assert state["subjective_assessments"]["design_coherence"]["needs_review_refresh"]
 
 
-def test_absence_after_same_second_reappearance_still_adds_evidence(run_app_merge):
+def test_canonical_reappearance_preserves_existing_scan_verification(run_app_merge):
     state, plan, current, run = run_app_merge
     issue = state["work_items"][current["id"]]
     issue["resolution_attestation"] = {
@@ -179,14 +179,15 @@ def test_absence_after_same_second_reappearance_still_adds_evidence(run_app_merg
         "scan_verification_text": "Absent from detector output in latest scan",
     }
     run([current])
-    # A raw false-positive reopen clears the old attestation as before.
-    assert not issue.get("resolution_attestation", {}).get("scan_verified")
+    assert issue["resolution_attestation"]["scan_verified"]
     assert not state["subjective_assessments"]["design_coherence"].get(
         "needs_review_refresh"
     )
     run([])
     assert issue["resolution_attestation"]["scan_verified"]
-    assert state["subjective_assessments"]["design_coherence"]["needs_review_refresh"]
+    assert not state["subjective_assessments"]["design_coherence"].get(
+        "needs_review_refresh"
+    )
 
 
 def test_explicit_false_positive_does_not_expire_like_temporary_skip(run_app_merge):
@@ -199,7 +200,7 @@ def test_explicit_false_positive_does_not_expire_like_temporary_skip(run_app_mer
     )
 
 
-def test_raw_reopen_is_still_present_before_canonical_reconciliation(
+def test_canonical_skip_stays_terminal_before_plan_reconciliation(
     run_app_merge, monkeypatch
 ):
     state, plan, current, run = run_app_merge
@@ -210,8 +211,8 @@ def test_raw_reopen_is_still_present_before_canonical_reconciliation(
         lambda state, *args, **kwargs: saved.append(deepcopy(state)),
     )
     run([current])
-    assert saved[0]["work_items"][current["id"]]["status"] == "open"
-    assert saved[0]["work_items"][current["id"]]["reopen_count"] == 1
+    assert saved[0]["work_items"][current["id"]]["status"] == "false_positive"
+    assert saved[0]["work_items"][current["id"]].get("reopen_count", 0) == 0
     assert state["work_items"][current["id"]]["status"] == "false_positive"
     assert not state["subjective_assessments"]["design_coherence"].get(
         "needs_review_refresh"

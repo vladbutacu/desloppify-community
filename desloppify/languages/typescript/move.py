@@ -6,8 +6,8 @@ import logging
 import os
 from pathlib import Path
 
-from desloppify.base.output.fallbacks import log_best_effort_failure
 from desloppify.base.discovery.paths import get_src_path
+from desloppify.base.output.fallbacks import log_best_effort_failure
 
 VERIFY_HINT = "npx tsc --noEmit"
 logger = logging.getLogger(__name__)
@@ -59,6 +59,17 @@ def _compute_ts_specifiers(from_file: str, to_file: str) -> tuple[str | None, st
     return alias, relative
 
 
+def _specifier_replacements(old_spec: str, new_spec: str) -> list[tuple[str, str]]:
+    """Keep an import's explicit extension and optional `/index` suffix."""
+    suffixes = ("", ".ts", ".tsx", ".js", ".jsx")
+    candidates = [(old_spec + suffix, new_spec + suffix) for suffix in suffixes]
+    candidates.extend(
+        (old_spec + "/index" + suffix, new_spec + "/index" + suffix)
+        for suffix in suffixes
+    )
+    return candidates
+
+
 def find_replacements(
     source_abs: str,
     dest_abs: str,
@@ -94,10 +105,15 @@ def find_replacements(
         ]:
             if old_spec is None or new_spec is None or old_spec == new_spec:
                 continue
-            for quote in ("'", '"'):
-                target = f"{quote}{old_spec}{quote}"
-                if target in content:
-                    replacements.append((target, f"{quote}{new_spec}{quote}"))
+            for old_candidate, new_candidate in _specifier_replacements(
+                old_spec, new_spec
+            ):
+                for quote in ("'", '"'):
+                    target = f"{quote}{old_candidate}{quote}"
+                    if target in content:
+                        replacements.append(
+                            (target, f"{quote}{new_candidate}{quote}")
+                        )
 
         if replacements:
             changes[importer] = _dedup(replacements)
@@ -129,10 +145,13 @@ def find_self_replacements(
         _, new_relative = _compute_ts_specifiers(dest_abs, imported_file)
         if old_relative == new_relative:
             continue
-        for quote in ("'", '"'):
-            target = f"{quote}{old_relative}{quote}"
-            if target in content:
-                replacements.append((target, f"{quote}{new_relative}{quote}"))
+        for old_candidate, new_candidate in _specifier_replacements(
+            old_relative, new_relative
+        ):
+            for quote in ("'", '"'):
+                target = f"{quote}{old_candidate}{quote}"
+                if target in content:
+                    replacements.append((target, f"{quote}{new_candidate}{quote}"))
 
     return _dedup(replacements)
 
