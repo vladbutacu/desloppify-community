@@ -48,7 +48,7 @@ For a full C/C++ check, Desloppify expects all of the following:
 - `compile_commands.json`
 - `clang-tidy` available on `PATH`
 - `cppcheck` available on `PATH`
-- the Python extras from `desloppify[full]` installed in the environment running Desloppify
+- the Python extras from `desloppify-community[full]` installed in the environment running Desloppify
 
 Without those pieces, the scan degrades gracefully instead of failing outright, but the results are less complete.
 
@@ -107,7 +107,7 @@ If `cppcheck` is missing or times out, the scan still completes, but detector co
 Install Desloppify with the full extras in the environment that runs the scan:
 
 ```bash
-pip install --upgrade "desloppify[full]"
+pip install --upgrade "desloppify-community[full]"
 ```
 
 This covers the Python-side runtime dependencies used by the full plugin system. It does **not** install system binaries like `clang-tidy` or `cppcheck`.

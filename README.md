@@ -1,6 +1,8 @@
 # Desloppify - an agent harness to make your codebase 🤌
 
-[![PyPI version](https://img.shields.io/pypi/v/desloppify)](https://pypi.org/project/desloppify/) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+[![PyPI version](https://img.shields.io/pypi/v/desloppify-community)](https://pypi.org/project/desloppify-community/) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
+
+This is the community-maintained continuation of [peteromallet/desloppify](https://github.com/peteromallet/desloppify), kept alive here as [vladbutacu/desloppify-community](https://github.com/vladbutacu/desloppify-community) while the upstream backlog of pull requests and issues is being worked through.
 
 Desloppify gives your AI coding agent the tools to identify, understand, and systematically improve codebase quality. It combines mechanical detection (dead code, duplication, complexity) with subjective LLM review (naming, abstractions, module boundaries), then works through a prioritized fix loop. State persists across scans so it chips away over multiple sessions, and the scoring is designed to resist gaming.
 
@@ -22,7 +24,7 @@ Paste this prompt into your agent:
 I want you to improve the quality of this codebase. To do this, install and run desloppify.
 Run ALL of the following (requires Python 3.11+):
 
-pip install --upgrade "desloppify[full]"
+pip install --upgrade "desloppify-community[full]"
 desloppify update-skill claude    # installs the full workflow guide — pick yours: claude, cursor, codex, copilot, droid, windsurf, gemini, rovodev
 
 Add .desloppify/ to your .gitignore — it contains local state that shouldn't be committed.
@@ -114,7 +116,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install --upgrade "desloppify[full]"
+      - run: pip install --upgrade "desloppify-community[full]"
       - run: desloppify scan --path . --profile ci --no-badge
       - run: desloppify status --json
 ```
@@ -158,12 +160,10 @@ So we're trying to define what "good" looks like as a score that's actually wort
 
 The hope is that anyone can use this to build something a seasoned engineer would look at and respect. That's the bar we're aiming for.
 
-If you'd like to join a community of vibe engineers who want to build beautiful things, [come hang out](https://discord.gg/aZdzbZrHaY).
-
 <img src="assets/engineering.png" width="100%">
 
 ---
 
-Issues, improvements, and PRs are hugely appreciated — [github.com/peteromallet/desloppify](https://github.com/peteromallet/desloppify).
+Issues, improvements, and PRs are hugely appreciated — [github.com/vladbutacu/desloppify-community](https://github.com/vladbutacu/desloppify-community).
 
 Desloppify is licensed under the [Apache License, Version 2.0](LICENSE). You may use, modify, and distribute it, including in commercial and proprietary products, subject to the license terms.
