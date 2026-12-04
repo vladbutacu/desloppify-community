@@ -52,17 +52,13 @@ Notes:
 - Integration workflow is intentionally separate from required PR checks.
 - Failures should be triaged, but do not block normal merges by policy.
 
-### 3) Publish (`.github/workflows/python-publish.yml`)
+### 3) Release (`.github/workflows/python-publish.yml`)
 
-Triggers:
-- `release.published`
-- `push` tag `v*`
-- `workflow_dispatch`
-
-Safety gates before publish:
-- Validate tag version matches `pyproject.toml` version (for tag pushes)
-- Skip publish if version already exists on PyPI
-- Run `make package-smoke`
+On pushes to `main`, Release Please collects changes in an open release PR.
+Merging that PR creates the GitHub Release. Only that run starts the PyPI
+deployment, which builds the tagged commit, skips versions already on PyPI, and
+runs `make package-smoke` before uploading. Retry a failed upload from the
+original release run using **Re-run failed jobs**.
 
 ## Branch Protection Policy (`main`)
 

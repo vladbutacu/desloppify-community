@@ -90,17 +90,32 @@ def test_integration_workflow_uses_deterministic_roslyn_path() -> None:
     assert any("make integration-roslyn" in run for run in _run_commands(job))
 
 
-def test_publish_workflow_keeps_release_safety_gates() -> None:
+def test_publish_workflow_deploys_only_the_release_commit() -> None:
     wf = _load_yaml(PUBLISH_WORKFLOW)
-    on_block = _on_block(wf)
-    assert on_block.get("push", {}).get("branches") == ["main"]
-    assert "workflow_dispatch" in on_block
-
     publish_job = wf["jobs"]["publish"]
+    assert publish_job.get("if") == "${{ needs.release-please.outputs.created == 'true' }}"
+    assert publish_job["needs"] == "release-please"
+    assert _on_block(wf) == {"push": {"branches": ["main"]}}
+
+    release_job = wf["jobs"]["release-please"]
+    assert release_job["outputs"] == {
+        "created": "${{ steps.release.outputs.release_created }}",
+        "sha": "${{ steps.release.outputs.sha }}",
+    }
+    release_step = next(step for step in release_job["steps"] if step.get("id") == "release")
+    assert release_step["uses"].startswith("googleapis/release-please-action@")
+    checkout = next(
+        step for step in publish_job["steps"] if step.get("uses", "").startswith("actions/checkout@")
+    )
+    assert checkout["with"]["ref"] == "${{ needs.release-please.outputs.sha }}"
+    assert publish_job["environment"]["name"] == "pypi"
+
     names = _step_names(publish_job)
-    assert "Check if version exists on PyPI" in names
-    assert "Run packaging smoke gate" in names
-    assert "Publish to PyPI" in names
+    assert (
+        names.index("Check if version exists on PyPI")
+        < names.index("Run packaging smoke gate")
+        < names.index("Publish to PyPI")
+    )
     assert any("make package-smoke" in run for run in _run_commands(publish_job))
 
 
