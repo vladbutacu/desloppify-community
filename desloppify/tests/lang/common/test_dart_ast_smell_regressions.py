@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-from desloppify.languages._framework.treesitter import TreeSitterLangSpec
+import pytest
+
+from desloppify.languages._framework.treesitter import TreeSitterLangSpec, is_available
 from desloppify.languages._framework.treesitter.analysis.smells import (
     detect_empty_catches,
     detect_unreachable_code,
 )
 from desloppify.languages._framework.treesitter.specs.compiled import DART_SPEC
 from desloppify.languages._framework.treesitter.specs.scripting import JS_SPEC
+
+pytestmark = pytest.mark.skipif(
+    not is_available(), reason="tree-sitter-language-pack not installed"
+)
 
 
 def test_dart_empty_catches_use_the_sibling_handler_block(tmp_path) -> None:

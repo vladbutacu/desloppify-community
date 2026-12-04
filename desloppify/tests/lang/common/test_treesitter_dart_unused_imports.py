@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import pytest
 
+from desloppify.languages._framework.treesitter import is_available
 from desloppify.languages._framework.treesitter.analysis.extractors import _get_parser
 from desloppify.languages._framework.treesitter.analysis.unused_imports import (
     detect_unused_imports,
 )
 from desloppify.languages._framework.treesitter.imports.graph import ts_build_dep_graph
 from desloppify.languages._framework.treesitter.specs.compiled import DART_SPEC
+
+pytestmark = pytest.mark.skipif(
+    not is_available(), reason="tree-sitter-language-pack not installed"
+)
 
 
 @pytest.mark.parametrize(

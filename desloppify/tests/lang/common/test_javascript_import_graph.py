@@ -3,8 +3,12 @@ from pathlib import Path
 
 import pytest
 
-from desloppify.languages._framework.treesitter import JS_SPEC
+from desloppify.languages._framework.treesitter import JS_SPEC, is_available
 from desloppify.languages._framework.treesitter.imports.graph import ts_build_dep_graph
+
+pytestmark = pytest.mark.skipif(
+    not is_available(), reason="tree-sitter-language-pack not installed"
+)
 
 
 @pytest.mark.parametrize('statement', [
