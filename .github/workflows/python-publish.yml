@@ -1,35 +1,37 @@
-# Publish to PyPI on every push to main.
-# The "Check if version exists" step makes this idempotent — if the version
-# is already on PyPI, the job skips the publish cleanly.
-#
-# One-time setup before this can run (PyPI Trusted Publishing, no tokens):
-#   1. Create a PyPI account and enable 2FA.
-#   2. PyPI -> Account settings -> Publishing -> add a pending publisher:
-#      owner vladbutacu, repo desloppify-community, workflow python-publish.yml,
-#      environment pypi. (Or publish on TestPyPI first with the same setup there.)
-#   3. GitHub repo -> Settings -> Environments -> create "pypi".
-# Until the pending publisher exists, this workflow fails at the publish step;
-# the build and smoke gate still run, so config errors surface early.
-
-name: Publish to PyPI
+# PyPI Trusted Publishing binds this filename and the pypi environment.
+name: Release
 
 on:
   push:
     branches: [main]
-  workflow_dispatch:
-
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: publish-pypi
+  group: release
   cancel-in-progress: false
 
 jobs:
-  publish:
+  release-please:
     runs-on: ubuntu-latest
     permissions:
-      id-token: write  # required for trusted publishing
+      contents: write
+      pull-requests: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      sha: ${{ steps.release.outputs.sha }}
+    steps:
+      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        id: release
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  publish:
+    needs: release-please
+    if: ${{ needs.release-please.outputs.created == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
 
     environment:
       name: pypi
@@ -37,6 +39,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.sha }}
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
