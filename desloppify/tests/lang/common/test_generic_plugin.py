@@ -836,7 +836,10 @@ class TestWindowsCommandResolution:
             "desloppify.languages._framework.generic_parts.tool_runner",
             fromlist=["os"],
         )
-        with patch.object(runner_mod, "os", SimpleNamespace(name="nt")):
+        with (
+            patch.object(runner_mod, "os", SimpleNamespace(name="nt")),
+            patch.object(runner_mod.shutil, "which", return_value=None),
+        ):
             argv = resolve_command_argv('pwsh -Command "Write-Output (1 + 1)"')
 
         assert argv == ["pwsh", "-Command", "Write-Output (1 + 1)"]
@@ -905,7 +908,10 @@ class TestWindowsCommandResolution:
             "desloppify.languages._framework.generic_parts.tool_runner",
             fromlist=["os"],
         )
-        with patch.object(runner_mod, "os", SimpleNamespace(name="nt")):
+        with (
+            patch.object(runner_mod, "os", SimpleNamespace(name="nt")),
+            patch.object(runner_mod.shutil, "which", return_value=None),
+        ):
             result = run_tool_result(
                 'pwsh -Command "Write-Output (1 + 1)"',
                 tmp_path,
