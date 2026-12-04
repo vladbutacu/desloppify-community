@@ -28,6 +28,10 @@ _NEGATED_AUTH_BRANCH_RE = re.compile(
     r"\bif\s*\(\s*!\s*[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?\s*\)",
     re.IGNORECASE,
 )
+_SCHEMA_PARSE_RE = re.compile(
+    r"\b(?:schema|[A-Za-z_$][\w$]*[Ss]chema)\s*\.\s*parse\s*\(",
+    re.IGNORECASE,
+)
 
 
 def _file_level_security_issues(
@@ -254,14 +258,23 @@ def _check_json_parse_unguarded(
     entries: list[dict[str, object]],
 ) -> None:
     """Check for JSON.parse not inside a try block."""
+    source = "\n".join(lines)
+    masked = _mask_typescript_non_code(source)
+    validated_ranges = _schema_parse_ranges(masked)
+    line_start = 0
     for line_num, line in enumerate(lines, 1):
         matches = list(_JSON_PARSE_RE.finditer(line))
         if not matches:
+            line_start += len(line) + 1
             continue
         stripped = line.lstrip()
         if stripped.startswith("//"):
+            line_start += len(line) + 1
             continue
         for match in matches:
+            source_pos = line_start + match.start()
+            if any(start < source_pos < end for start, end in validated_ranges):
+                continue
             if _JSON_DEEP_CLONE_RE.match(line, match.start()):
                 continue
             if _is_in_try_scope(lines, line_num, match.start()):
@@ -278,6 +291,24 @@ def _check_json_parse_unguarded(
                     remediation="Wrap JSON.parse() in a try/catch block",
                 )
             )
+        line_start += len(line) + 1
+
+
+def _schema_parse_ranges(source: str) -> list[tuple[int, int]]:
+    """Find schema.parse call ranges that can validate nested JSON.parse input."""
+    ranges = []
+    for match in _SCHEMA_PARSE_RE.finditer(source):
+        opening = match.end() - 1
+        depth = 0
+        for index in range(opening, len(source)):
+            if source[index] == "(":
+                depth += 1
+            elif source[index] == ")":
+                depth -= 1
+                if depth == 0:
+                    ranges.append((opening, index))
+                    break
+    return ranges
 
 
 def _check_rls_bypass(

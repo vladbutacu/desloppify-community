@@ -6,7 +6,10 @@ import argparse
 import copy
 from pathlib import Path
 
-from desloppify.app.commands.helpers.by_language import detect_present_languages
+from desloppify.app.commands.helpers.by_language import (
+    detect_present_languages,
+    language_state_path,
+)
 from desloppify.app.commands.helpers.lang import resolve_lang
 from desloppify.app.commands.helpers.query import query_file_path
 from desloppify.app.commands.helpers.runtime_options import (
@@ -49,6 +52,8 @@ from desloppify.app.commands.scan.workflow import (
 from desloppify.base.exception_sets import CommandError
 from desloppify.base.discovery.paths import get_project_root
 from desloppify.base.output.terminal import colorize
+from desloppify.base.runtime_state import current_runtime_context
+from desloppify.engine._plan.persistence import plan_path_for_state
 from desloppify.base.search.query import write_query
 
 from . import preflight as scan_preflight_mod
@@ -214,15 +219,24 @@ def _cmd_scan_by_language(args: argparse.Namespace) -> None:
             "dim",
         )
     )
-    for lang_name in languages:
-        print(colorize(f"\nLanguage: {lang_name}", "bold"))
-        lang_args = copy.copy(args)
-        lang_args.by_language = False
-        lang_args.lang = lang_name
-        lang_args.state = None
-        # The CLI builds a runtime before dispatch. Rebuild it for each language.
-        lang_args.runtime = None
-        cmd_scan(lang_args)
+    runtime_context = current_runtime_context()
+    previous_plan_file = runtime_context.plan_file
+    previous_state_file = runtime_context.state_file
+    try:
+        for lang_name in languages:
+            print(colorize(f"\nLanguage: {lang_name}", "bold"))
+            lang_args = copy.copy(args)
+            lang_args.by_language = False
+            lang_args.lang = lang_name
+            lang_args.state = str(language_state_path(lang_name))
+            runtime_context.state_file = Path(lang_args.state)
+            runtime_context.plan_file = plan_path_for_state(runtime_context.state_file)
+            # The CLI builds a runtime before dispatch. Rebuild it for each language.
+            lang_args.runtime = None
+            cmd_scan(lang_args)
+    finally:
+        runtime_context.plan_file = previous_plan_file
+        runtime_context.state_file = previous_state_file
 
 
 __all__ = [

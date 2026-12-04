@@ -18,10 +18,12 @@ from desloppify.languages.rust.detectors.api import (
     detect_public_api_conventions,
     detect_thread_safety_contracts,
 )
+from desloppify.languages.rust.detectors._shared import _iter_public_types
 from desloppify.languages.rust.detectors.cargo_policy import (
     detect_doctest_hygiene,
     detect_feature_hygiene,
 )
+from desloppify.languages.rust.commands import cmd_orphaned
 from desloppify.languages.rust.detectors.safety import (
     detect_async_locking,
     detect_drop_safety,
@@ -85,6 +87,51 @@ name = "demo_core"
 
     assert result.entries[0]["file"] == "src/lib.rs"
     assert source.read_text() == "use crate::support::Thing;\npub fn run() {}\n"
+
+
+def test_import_hygiene_only_rewrites_modules_exclusive_to_the_library(tmp_path):
+    _write(tmp_path, "Cargo.toml", (
+        '[package]\nname = "sample-app"\nversion = "0.1.0"\n'
+        '[lib]\nname = "sample_lib"\npath = "src/library_root.rs"\n'
+        '[[bin]]\nname = "extra"\npath = "src/tool.rs"\n'
+    ))
+    _write(tmp_path, "src/library_root.rs", "mod owned;\nmod shared;\n")
+    _write(tmp_path, "src/main.rs", "mod binary;\nmod shared;\nfn main() {}\n")
+    _write(tmp_path, "src/tool.rs", "mod extra;\nfn main() {}\n")
+    import_line = "use sample_lib::module::Thing;\n"
+    other_import = 'use foreign::sample_lib::Different;\n'
+    fixture_string = 'const EXAMPLE: &str = r#"\nuse sample_lib::example::Fixture;\n"#;\n'
+    lib_only = _write(tmp_path, "src/owned.rs", import_line + other_import + fixture_string)
+    exempt = [
+        _write(tmp_path, f"src/{name}.rs", import_line)
+        for name in ("binary", "extra", "shared", "unreferenced")
+    ]
+    with runtime_scope(RuntimeContext(project_root=tmp_path)):
+        entries, _ = detect_import_hygiene(tmp_path)
+        assert [entry["file"] for entry in entries] == ["src/owned.rs"]
+        fix_crate_imports(entries + [{"file": str(exempt[0]), "name": "stale"}])
+
+    assert lib_only.read_text() == "use crate::module::Thing;\n" + other_import + fixture_string
+    assert all(path.read_text() == import_line for path in exempt)
+
+
+def test_orphan_command_recognizes_custom_manifest_targets(tmp_path, capsys, monkeypatch):
+    import argparse
+    import json
+
+    _write(tmp_path, "Cargo.toml", (
+        '[package]\nname = "example"\nversion = "0.1.0"\n'
+        '[lib]\npath = "lib/root.rs"\n'
+        '[[bin]]\nname = "tool"\npath = "bin/tool.rs"\n'
+    ))
+    for path in ("lib/root.rs", "bin/tool.rs", "bin/unused.rs"):
+        _write(tmp_path, path, "// enough lines for orphan detection\n" * 11)
+    monkeypatch.chdir(tmp_path)
+    with runtime_scope(RuntimeContext(project_root=tmp_path)):
+        cmd_orphaned(argparse.Namespace(path=str(tmp_path), json=True))
+
+    payload = json.loads(capsys.readouterr().out)
+    assert [entry["file"] for entry in payload["entries"]] == ["bin/unused.rs"]
 
 
 def test_detect_import_hygiene_ignores_doctest_imports(tmp_path):
@@ -463,6 +510,30 @@ pub struct ApiConfig {
         entries, _ = detect_future_proofing(tmp_path)
 
     assert entries == []
+
+
+def test_multiline_rust_attributes_keep_their_contents_and_adjacent_metadata():
+    source = '''\
+/// An example public API.
+#[non_exhaustive]
+#[derive(
+    Clone, Copy, Debug,
+)]
+#[doc = concat!(
+    "A close bracket: ]",
+    "Extra detail",
+)]
+pub enum Example { A, B, C, D, E }
+pub enum Other { A, B, C, D, E }
+'''
+    example, other = _iter_public_types(source)
+    assert "/// An example public API." in example.preamble
+    assert '///' not in example.attrs
+    assert "#[non_exhaustive]" in example.attrs
+    assert "#[derive(\nClone, Copy, Debug,\n)]" in example.attrs
+    assert '"A close bracket: ]",' in example.attrs
+    assert example.attrs.endswith(")]")
+    assert other.attrs == ""
 
 
 def test_detect_future_proofing_ignores_public_error_types(tmp_path):

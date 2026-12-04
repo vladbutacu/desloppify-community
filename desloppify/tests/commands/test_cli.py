@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,6 +12,9 @@ import pytest
 import desloppify.app.commands.helpers.lang as lang_helpers_mod
 import desloppify.cli as cli_mod
 from desloppify.app.commands.helpers.lang import resolve_lang, resolve_lang_settings
+from desloppify.base.runtime_state import runtime_scope
+from desloppify.base.discovery.source import set_exclusions
+from desloppify.languages import auto_detect_lang
 from desloppify.app.commands.helpers.runtime_options import (
     LangRuntimeOptionsError,
     resolve_lang_runtime_options,
@@ -696,6 +700,71 @@ class TestStatePath:
         assert result == state_dir / "state-csharp.json"
 
 
+class TestLanguageDetectionExclusions:
+    def test_auto_detection_uses_configured_exclusions(self, tmp_path):
+        (tmp_path / "src").mkdir()
+        (tmp_path / "src" / "App.cs").write_text("class App {}\n")
+        ignored = tmp_path / "native-cache"
+        ignored.mkdir()
+        (ignored / "noise.cpp").write_text("int main() {}\n")
+        (ignored / "more_noise.cpp").write_text("int other() {}\n")
+
+        with runtime_scope() as runtime:
+            runtime.project_root = tmp_path
+            set_exclusions(["native-cache"])
+            assert auto_detect_lang(tmp_path) == "csharp"
+
+    def test_shared_runtime_applies_config_exclusions_before_state_resolution(
+        self, monkeypatch, tmp_path
+    ):
+        (tmp_path / "App.cs").write_text("class App {}\n")
+        ignored = tmp_path / "native-cache"
+        ignored.mkdir()
+        (ignored / "noise.cpp").write_text("int main() {}\n")
+        (ignored / "more_noise.cpp").write_text("int other() {}\n")
+        monkeypatch.setattr(cli_mod, "load_config", lambda: {"exclude": ["native-cache"]})
+
+        with runtime_scope() as runtime:
+            runtime.project_root = tmp_path
+            args = SimpleNamespace(command="scan", path=".", lang=None, state=None)
+            cli_mod._load_shared_runtime(args)
+
+        assert args.runtime.state_path == tmp_path / ".desloppify" / "state-csharp.json"
+
+    def test_shared_runtime_pairs_selected_language_with_its_plan(
+        self, monkeypatch, tmp_path
+    ):
+        state_dir = tmp_path / ".desloppify"
+        state_dir.mkdir()
+        swift_id = "review::Sources/App.swift::swift-review"
+        (state_dir / "state-swift.json").write_text(
+            json.dumps({"work_items": {swift_id: {"id": swift_id, "status": "open"}}})
+        )
+        (state_dir / "plan.json").write_text(
+            json.dumps({"queue_order": [swift_id]})
+        )
+        monkeypatch.setattr(cli_mod, "load_config", lambda: {})
+
+        with runtime_scope() as runtime:
+            runtime.project_root = tmp_path
+            args = SimpleNamespace(
+                command="scan", path=".", lang="javascript", state=None
+            )
+            cli_mod._load_shared_runtime(args)
+
+        assert args.runtime.state_path == state_dir / "state-javascript.json"
+        assert runtime.plan_file == state_dir / "plan-javascript.json"
+
+    def test_xcode_project_selects_swift_over_empty_typescript_marker(self, tmp_path):
+        (tmp_path / "package.json").write_text("{}\n")
+        (tmp_path / "Example.xcodeproj").mkdir()
+        (tmp_path / "App.swift").write_text("struct App {}\n")
+
+        with runtime_scope() as runtime:
+            runtime.project_root = tmp_path
+            assert auto_detect_lang(tmp_path) == "swift"
+
+
 class TestResolveDefaultPath:
     """Tests for _resolve_default_path — especially the review-command scan_path fix."""
 
@@ -739,6 +808,28 @@ class TestResolveDefaultPath:
             _resolve_default_path(args)
 
         assert args.path.endswith("src")
+
+    def test_review_uses_project_root_for_legacy_scan_with_null_scope(
+        self, monkeypatch, tmp_path
+    ):
+        project_root = tmp_path / "project"
+        project_root.mkdir()
+        monkeypatch.setattr(cli_mod, "get_project_root", lambda: project_root)
+        with (
+            patch("desloppify.cli.state_path", return_value=tmp_path / "state.json"),
+            patch(
+                "desloppify.cli.load_state",
+                return_value={"scan_path": None, "last_scan": "2026-01-01T00:00:00Z"},
+            ),
+            patch(
+                "desloppify.cli.resolve_lang",
+                return_value=SimpleNamespace(default_src="src"),
+            ),
+        ):
+            args = SimpleNamespace(command="review", path=None)
+            _resolve_default_path(args)
+
+        assert args.path == str(project_root.resolve())
 
     def test_review_falls_back_when_state_load_raises(self, monkeypatch):
         """If state cannot be loaded, path resolution continues without crashing."""

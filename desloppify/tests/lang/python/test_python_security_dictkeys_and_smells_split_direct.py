@@ -127,6 +127,7 @@ def test_visitor_helpers_track_calls_escapes_and_scope_issues() -> None:
 
     class _Visitor:
         filepath = "src/service.py"
+        statement_blocks: dict[int, tuple[ast.AST, str]] = {}
 
         def _get_tracked(self, name: str):
             return tracked if name == "state" else None

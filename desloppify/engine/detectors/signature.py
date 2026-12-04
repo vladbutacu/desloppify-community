@@ -92,7 +92,7 @@ def detect_signature_variance(
     }
     """
     # Group by exact function name and select naming-pattern groups.
-    by_group: dict[tuple[str, str], list[FunctionInfo]] = defaultdict(list)
+    by_group: dict[tuple[str, str, str | None], list[FunctionInfo]] = defaultdict(list)
     for fn in functions:
         normalized_name = fn.name.lstrip("_")
         is_phase_pattern = normalized_name.startswith("phase_")
@@ -102,11 +102,12 @@ def detect_signature_variance(
             continue
         if fn.name.startswith("test_"):
             continue  # Skip test functions
+        owner = getattr(fn, "owner", None)
         for key in _signature_group_keys(fn.name):
-            by_group[key].append(fn)
+            by_group[(key[0], key[1], owner)].append(fn)
 
     entries = []
-    for (group_type, group_name), fns in by_group.items():
+    for (group_type, group_name, owner), fns in by_group.items():
         # Need at least min_occurrences across different files
         distinct_files = set(getattr(f, "file", "") for f in fns)
         if len(distinct_files) < min_occurrences:
@@ -141,20 +142,21 @@ def detect_signature_variance(
         if not has_param_variance and not has_return_variance:
             continue
 
-        entries.append(
-            {
-                "name": group_name,
-                "group_type": group_type,
-                "occurrences": len(fns),
-                "files": sorted(distinct_files),
-                "file_count": len(distinct_files),
-                "variants": variants,
-                "signature_count": len(param_signatures),
-                "return_signature_count": len(return_signatures),
-                "has_param_variance": has_param_variance,
-                "has_return_variance": has_return_variance,
-            }
-        )
+        entry = {
+            "name": f"{owner}::{group_name}" if owner else group_name,
+            "group_type": group_type,
+            "occurrences": len(fns),
+            "files": sorted(distinct_files),
+            "file_count": len(distinct_files),
+            "variants": variants,
+            "signature_count": len(param_signatures),
+            "return_signature_count": len(return_signatures),
+            "has_param_variance": has_param_variance,
+            "has_return_variance": has_return_variance,
+        }
+        if owner:
+            entry["owner"] = owner
+        entries.append(entry)
 
     entries.sort(
         key=lambda e: (

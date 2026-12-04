@@ -7,7 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -752,6 +752,8 @@ class TestJavaPmdCommand:
         from desloppify.languages.java import PMD_COMMAND
 
         assert "--threads 0" in PMD_COMMAND
+        assert "-f text " in PMD_COMMAND
+        assert "textcolor" not in PMD_COMMAND
 
     def test_java_pmd_thread_arg_accepts_pmd_core_relative_values(self):
         from desloppify.languages.java import _pmd_threads_arg
@@ -763,6 +765,164 @@ class TestJavaPmdCommand:
         from desloppify.languages.java import _pmd_threads_arg
 
         assert _pmd_threads_arg("$(rm -rf /)") == "--threads 0"
+
+
+class TestBashShellcheckCommand:
+    def test_shellcheck_runs_one_file_at_a_time_with_null_delimited_paths(self):
+        from desloppify.languages.bash import SHELLCHECK_COMMAND
+
+        assert "-type f" in SHELLCHECK_COMMAND
+        assert "-print0 | xargs -0 -n 1 shellcheck -f json" in SHELLCHECK_COMMAND
+
+    def test_shellcheck_retains_newlines_in_diagnostic_filenames(self, tmp_path, monkeypatch):
+        from desloppify.languages import get_lang
+        from desloppify.languages._framework.runtime_support.runtime import make_lang_run
+
+        filename = "two\nlines.sh"
+        (tmp_path / filename).write_text("echo ready\n")
+        (tmp_path / "second script.sh").write_text("echo second\n")
+        monkeypatch.chdir(tmp_path)
+        config = get_lang("bash")
+        phase = next(phase for phase in config.phases if phase.label == "shellcheck")
+        output = "\n".join([
+            "[]",
+            json.dumps([{"file": filename, "line": 1, "level": "warning",
+                         "code": 2086, "message": "Quote this expansion."}]),
+            json.dumps([{"file": "second script.sh", "line": 1, "level": "info",
+                         "code": 2016, "message": "Check these quotes."}]),
+        ])
+        completed = subprocess.CompletedProcess("shellcheck", 123, output, "")
+        with patch("subprocess.run", return_value=completed):
+            issues, potentials = phase.run(tmp_path, make_lang_run(config))
+
+        assert {issue["file"]: issue["summary"] for issue in issues} == {
+            filename: "warning: Quote this expansion. [SC2086]",
+            "second script.sh": "note: Check these quotes. [SC2016]",
+        }
+        assert potentials == {"shellcheck_warning": 2}
+
+    def test_shellcheck_silent_nonzero_exit_marks_detector_reduced(self, tmp_path):
+        from desloppify.languages.bash import SHELLCHECK_COMMAND
+
+        phase = make_tool_phase(
+            "shellcheck", SHELLCHECK_COMMAND, "shellcheck", "shellcheck_warning", 2
+        )
+        lang = SimpleNamespace(detector_coverage={}, coverage_warnings=[])
+        failed = subprocess.CompletedProcess(
+            args=SHELLCHECK_COMMAND, returncode=127, stdout="", stderr=""
+        )
+        with patch("subprocess.run", return_value=failed):
+            issues, potentials = phase.run(tmp_path, lang)
+
+        assert issues == []
+        assert potentials == {}
+        assert lang.detector_coverage["shellcheck_warning"]["status"] == "reduced"
+        assert lang.detector_coverage["shellcheck_warning"]["reason"] == "tool_failed_no_output"
+
+
+class TestWindowsCommandResolution:
+    def test_empty_command_falls_back_to_empty_shell_command(self):
+        runner_mod = __import__(
+            "desloppify.languages._framework.generic_parts.tool_runner",
+            fromlist=["os"],
+        )
+        with patch.object(runner_mod, "os", SimpleNamespace(name="nt")):
+            argv = resolve_command_argv("")
+
+        assert argv == ["cmd.exe", "/d", "/s", "/c", ""]
+
+    def test_powershell_command_keeps_script_as_direct_argument(self):
+        runner_mod = __import__(
+            "desloppify.languages._framework.generic_parts.tool_runner",
+            fromlist=["os"],
+        )
+        with (
+            patch.object(runner_mod, "os", SimpleNamespace(name="nt")),
+            patch.object(runner_mod.shutil, "which", return_value=None),
+        ):
+            argv = resolve_command_argv('pwsh -Command "Write-Output (1 + 1)"')
+
+        assert argv == ["pwsh", "-Command", "Write-Output (1 + 1)"]
+
+    def test_windows_cmd_shim_is_resolved_and_wrapped(self, monkeypatch):
+        runner_mod = __import__(
+            "desloppify.languages._framework.generic_parts.tool_runner",
+            fromlist=["os"],
+        )
+        monkeypatch.setattr(runner_mod, "os", SimpleNamespace(name="nt"))
+        monkeypatch.setattr(
+            "desloppify.languages._framework.generic_parts.tool_runner.shutil.which",
+            lambda name: r"C:\Program Files\nodejs\npx.CMD" if name == "npx" else None,
+        )
+
+        argv = resolve_command_argv("npx eslint . --format json")
+
+        assert argv == (
+            'cmd.exe /d /s /v:off /c ""C:\\Program Files\\nodejs\\npx.CMD"'
+            ' eslint . --format json"'
+        )
+
+    def test_windows_batch_rejects_an_argument_cmd_would_expand(self, monkeypatch, tmp_path):
+        from desloppify.languages._framework.generic_parts import tool_runner
+
+        monkeypatch.setattr(tool_runner, "os", SimpleNamespace(name="nt"))
+        monkeypatch.setattr(tool_runner.shutil, "which", lambda _name: r"C:\Tools\tool.cmd")
+        runner = Mock()
+
+        result = run_tool_result(
+            'tool --label "%TEMP%"', tmp_path, parse_gnu, run_subprocess=runner
+        )
+
+        runner.assert_not_called()
+        assert result.status == "error"
+        assert result.error_kind == "invalid_command"
+
+    @pytest.mark.skipif(os.name != "nt", reason="requires native cmd.exe")
+    def test_windows_batch_preserves_spaces_in_path_and_argument(self, tmp_path):
+        shim = tmp_path / "test tool.cmd"
+        shim.write_text("@echo off\n@echo %~1\n", encoding="utf-8")
+
+        result = subprocess.run(
+            resolve_command_argv(f'"{shim}" "two words"'),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        assert result.stdout.strip() == "two words"
+
+    def test_run_tool_result_parses_powershell_diagnostics(self, tmp_path):
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = argv
+            seen.update(kwargs)
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                stdout="script.ps1:3: Avoid a global variable\n",
+                stderr="",
+            )
+
+        runner_mod = __import__(
+            "desloppify.languages._framework.generic_parts.tool_runner",
+            fromlist=["os"],
+        )
+        with (
+            patch.object(runner_mod, "os", SimpleNamespace(name="nt")),
+            patch.object(runner_mod.shutil, "which", return_value=None),
+        ):
+            result = run_tool_result(
+                'pwsh -Command "Write-Output (1 + 1)"',
+                tmp_path,
+                parse_gnu,
+                run_subprocess=fake_run,
+            )
+
+        assert seen["argv"] == ["pwsh", "-Command", "Write-Output (1 + 1)"]
+        assert result.entries == [
+            {"file": "script.ps1", "line": 3, "message": "Avoid a global variable"}
+        ]
 
 
 # ── Dynamic registration tests ──────────────────────────

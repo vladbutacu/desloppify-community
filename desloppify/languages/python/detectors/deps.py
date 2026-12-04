@@ -13,6 +13,7 @@ from desloppify.base.discovery.file_paths import resolve_path
 from desloppify.base.discovery.source import find_py_files
 from desloppify.base.discovery.paths import get_project_root
 from desloppify.engine.detectors.graph import finalize_graph
+from desloppify.languages.python.extractors_shared import is_type_checking_guard
 from desloppify.languages.python.detectors.deps_dynamic import (
     find_python_dynamic_imports,
 )
@@ -26,21 +27,17 @@ from desloppify.languages.python.detectors.deps_resolution import (
 logger = logging.getLogger(__name__)
 
 
-def _is_type_checking_guard(node: ast.If) -> bool:
-    """Return True if an ``if`` node tests ``TYPE_CHECKING`` or ``typing.TYPE_CHECKING``."""
+def _is_main_guard(node: ast.If) -> bool:
     test = node.test
-    # Plain: if TYPE_CHECKING:
-    if isinstance(test, ast.Name) and test.id == "TYPE_CHECKING":
-        return True
-    # Qualified: if typing.TYPE_CHECKING:
-    if (
-        isinstance(test, ast.Attribute)
-        and test.attr == "TYPE_CHECKING"
-        and isinstance(test.value, ast.Name)
-        and test.value.id == "typing"
-    ):
-        return True
-    return False
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1 or not isinstance(test.ops[0], ast.Eq):
+        return False
+    left, right = test.left, test.comparators[0]
+    if isinstance(left, ast.Constant):
+        left, right = right, left
+    return (
+        isinstance(left, ast.Name) and left.id == "__name__"
+        and isinstance(right, ast.Constant) and right.value == "__main__"
+    )
 
 
 def build_dep_graph(
@@ -90,9 +87,11 @@ def build_dep_graph(
             if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
                 end = getattr(node, "end_lineno", node.lineno)
                 top_level_scopes.append((node.lineno, end))
-            elif isinstance(node, ast.If) and _is_type_checking_guard(node):
+            elif isinstance(node, ast.If) and is_type_checking_guard(node):
                 end = getattr(node, "end_lineno", node.lineno)
                 top_level_scopes.append((node.lineno, end))
+            elif isinstance(node, ast.If) and _is_main_guard(node):
+                graph[source_resolved]["is_entry_point"] = True
 
         for node in ast.walk(tree):
             if not isinstance(node, ast.Import | ast.ImportFrom):

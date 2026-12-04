@@ -71,18 +71,14 @@ def _detect_lru_cache_mutable(
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign):
             for target in stmt.targets:
-                if isinstance(target, ast.Name) and isinstance(
-                    stmt.value, ast.List | ast.Dict | ast.Set | ast.Call
-                ):
+                if isinstance(target, ast.Name) and _is_mutable_module_value(stmt.value):
                     module_mutables.add(target.id)
         elif (
             isinstance(stmt, ast.AnnAssign)
             and stmt.target
             and isinstance(stmt.target, ast.Name)
         ):
-            if stmt.value and isinstance(
-                stmt.value, ast.List | ast.Dict | ast.Set | ast.Call
-            ):
+            if stmt.value and _is_mutable_module_value(stmt.value):
                 module_mutables.add(stmt.target.id)
 
     for child in ast.walk(node):
@@ -101,8 +97,50 @@ def _detect_lru_cache_mutable(
     return []
 
 
+def _is_mutable_module_value(value: ast.expr) -> bool:
+    """Classify common mutable globals without trusting unknown constructors."""
+    if isinstance(value, ast.List | ast.Dict | ast.Set):
+        return True
+    if not isinstance(value, ast.Call):
+        return False
+
+    if (
+        isinstance(value.func, ast.Attribute)
+        and isinstance(value.func.value, ast.Name)
+        and value.func.value.id == "re"
+        and value.func.attr == "compile"
+    ):
+        return False
+
+    if (
+        isinstance(value.func, ast.Name)
+        and value.func.id == "MappingProxyType"
+        and len(value.args) == 1
+        and not value.keywords
+        and isinstance(value.args[0], ast.Dict)
+        and all(
+            _is_immutable_literal(key) and _is_immutable_literal(item)
+            for key, item in zip(value.args[0].keys, value.args[0].values, strict=True)
+        )
+    ):
+        return False
+
+    return True
+
+
+def _is_immutable_literal(value: ast.expr | None) -> bool:
+    """Prove immutability for constants and recursively immutable tuples."""
+    if isinstance(value, ast.Constant):
+        return True
+    return isinstance(value, ast.Tuple) and all(
+        _is_immutable_literal(item) for item in value.elts
+    )
+
+
 __all__ = [
     "_compute_cyclomatic_complexity",
     "_detect_high_cyclomatic_complexity",
     "_detect_lru_cache_mutable",
+    "_is_immutable_literal",
+    "_is_mutable_module_value",
 ]

@@ -38,6 +38,7 @@ from .shared_phases_helpers import (
     _find_external_test_files,
     _log_phase_summary,
     _record_detector_coverage,
+    _coverage_to_dict,
 )
 
 logger = logging.getLogger(__name__)
@@ -462,6 +463,24 @@ def phase_boilerplate_duplication(
                 entries=entries,
             )
     if entries is None:
+        failure_coverage = DetectorCoverageStatus(
+            detector="boilerplate_duplication",
+            status="reduced",
+            confidence=0.0,
+            summary="jscpd tooling unavailable or failed to produce a report",
+            impact="Boilerplate duplication scoring is incomplete for this scan.",
+            remediation="Install/fix jscpd and rerun scan.",
+            tool="jscpd",
+            reason="tool_failed",
+        )
+        _record_detector_coverage(lang, failure_coverage)
+        warnings = getattr(lang, "coverage_warnings", None)
+        if isinstance(warnings, list) and not any(
+            isinstance(item, dict)
+            and item.get("detector") == "boilerplate_duplication"
+            for item in warnings
+        ):
+            warnings.append(_coverage_to_dict(failure_coverage))
         return [], {}
     entries = _filter_boilerplate_entries_by_zone(entries, lang.zone_map)
     minimum_lines = max(1, int(getattr(lang, "boilerplate_min_lines", 4)))

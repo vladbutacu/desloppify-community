@@ -82,3 +82,39 @@ def test_function_extraction_bounds_qualified_name_backtracking(tmp_path):
 
     assert functions == []
     assert elapsed < 0.25
+
+
+def test_cxx_signature_variance_preserves_method_owner_and_ignores_param_names(tmp_path):
+    from desloppify.engine.detectors.signature import detect_signature_variance
+
+    declarations = (
+        "void A::EndPlay(const Reason reason) {}\n",
+        "void B::EndPlay(Reason why) {}\n",
+        "void C::EndPlay(const Reason cause) {}\n",
+    )
+    functions = []
+    for index, declaration in enumerate(declarations):
+        source = tmp_path / f"end_play_{index}.cpp"
+        source.write_text(declaration)
+        functions.extend(cxx_extractors.extract_cxx_functions(str(source)))
+
+    entries, _ = detect_signature_variance(functions)
+
+    assert {fn.name for fn in functions} == {"EndPlay"}
+    assert {fn.owner for fn in functions} == {"A", "B", "C"}
+    assert not any("EndPlay" in entry["name"] for entry in entries)
+
+
+def test_cxx_signature_params_drop_names_and_top_level_const():
+    assert cxx_extractors._extract_params("const Reason reason") == ["Reason"]
+    assert cxx_extractors._extract_params("Reason why") == ["Reason"]
+    assert cxx_extractors._extract_params("unsigned long") == ["unsigned long"]
+
+
+def test_cxx_control_flow_keywords_are_not_extracted_as_functions(tmp_path):
+    source = tmp_path / "control.cpp"
+    source.write_text("void check() { if (ready) { return; } }\n")
+
+    functions = cxx_extractors.extract_cxx_functions(str(source))
+
+    assert [function.name for function in functions] == ["check"]

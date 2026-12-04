@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from desloppify.engine._plan.cluster_membership import cluster_issue_ids
 from desloppify.engine.plan_state import (
     commit_tracking_summary,
     filter_issue_ids_by_pattern,
@@ -86,21 +87,33 @@ def _select_commit_issue_ids(
     plan: dict,
     *,
     only_patterns: list[str] | None,
-) -> list[str] | None:
-    """Select which uncommitted issues to record, or None for all."""
+) -> list[str]:
+    """Select which uncommitted issues to record."""
     uncommitted = get_uncommitted_issues(plan)
     if not uncommitted:
         print(colorize("  No uncommitted issues to record.", "yellow"))
         return []
 
     if not only_patterns:
-        return None
+        return uncommitted
 
     issue_ids = filter_issue_ids_by_pattern(uncommitted, only_patterns)
     if issue_ids:
         return issue_ids
     print(colorize("  No uncommitted issues match --only patterns.", "yellow"))
     return []
+
+
+def _unique_commit_cluster(plan: dict, issue_ids: list[str]) -> str | None:
+    recorded = set(issue_ids)
+    matches = [
+        (name, members)
+        for name, cluster in plan.get("clusters", {}).items()
+        if recorded.intersection(members := set(cluster_issue_ids(cluster)))
+    ]
+    if len(matches) == 1 and recorded <= matches[0][1]:
+        return matches[0][0]
+    return None
 
 
 def _maybe_update_pr_body(plan: dict) -> None:
@@ -150,6 +163,7 @@ def _cmd_commit_log_record(args: argparse.Namespace, plan: dict) -> None:
         branch=branch,
         issue_ids=issue_ids,
         note=note,
+        cluster_name=_unique_commit_cluster(plan, issue_ids),
     )
     append_log_entry(
         plan,

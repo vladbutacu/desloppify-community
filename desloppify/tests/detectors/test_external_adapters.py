@@ -813,6 +813,8 @@ class TestJscpdAdapter:
 
         def _fake_run(cmd, **kwargs):
             assert cmd[cmd.index("--threshold") + 1] == "100"
+            assert cmd[3] == str(tmp_path.resolve())
+            assert kwargs["cwd"] == str(tmp_path)
             return MagicMock(returncode=0, stdout="", stderr="")
 
         with patch(
@@ -827,6 +829,25 @@ class TestJscpdAdapter:
             result = detect_with_jscpd(tmp_path)
 
         assert result == []
+
+    def test_installed_jscpd_keeps_the_callers_working_directory(self, tmp_path):
+        report_file = tmp_path / "jscpd-report.json"
+        report_file.write_text(json.dumps({"duplicates": []}))
+
+        def _fake_run(_cmd, **kwargs):
+            assert kwargs["cwd"] is None
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch(
+            "desloppify.engine.detectors.jscpd_adapter._resolve_jscpd_command",
+            return_value=["/usr/local/bin/jscpd"],
+        ), patch(
+            "desloppify.engine.detectors.jscpd_adapter._run_jscpd_command",
+            side_effect=_fake_run,
+        ), patch("tempfile.TemporaryDirectory") as mock_td:
+            mock_td.return_value.__enter__.return_value = str(tmp_path)
+            mock_td.return_value.__exit__.return_value = None
+            assert detect_with_jscpd(tmp_path) == []
 
 
 # ── Extended ruff smells adapter ─────────────────────────────────────────────

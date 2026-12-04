@@ -7,6 +7,7 @@ from typing import Literal
 
 from desloppify.base.output.terminal import colorize
 from desloppify.engine._plan.cluster_semantics import cluster_is_active
+from desloppify.engine._plan.schema import live_planned_queue_ids
 
 from ..review_coverage import cluster_issue_ids, manual_clusters_with_issues
 from ..stages.helpers import unclustered_review_issues, unenriched_clusters
@@ -96,7 +97,7 @@ def _clusters_enriched_or_error(plan: dict, state: dict | None = None) -> bool:
     print(colorize("  Each cluster needs a description and action steps:", "dim"))
     print(
         colorize(
-            '    desloppify plan cluster update <name> --description "what this cluster addresses" --steps "step 1" "step 2"',
+            '    desloppify plan cluster update <name> --description "what this cluster addresses" --add-step "step 1"',
             "dim",
         )
     )
@@ -302,18 +303,15 @@ def validate_backlog_promotions_executed(
     if not promote_decisions:
         return []
 
-    # Check which promoted clusters actually got promoted (are in queue_order
-    # or have execution_status set to active)
     clusters = plan.get("clusters", {})
+    queued_ids = live_planned_queue_ids(plan)
     warnings: list[str] = []
     for decision in promote_decisions:
         cluster = clusters.get(decision.cluster_name)
         if cluster is None:
             continue
-        # A promoted cluster should have been activated.
-        # Note: "in_progress" is a cluster *lifecycle* status (pending→in_progress→completed),
-        # not an execution status. The old check accepted it here by mistake.
-        if not cluster_is_active(cluster):
+        members = cluster_issue_ids(cluster)
+        if not cluster_is_active(cluster) and not (members and queued_ids.issuperset(members)):
             warnings.append(
                 f"Reflect requested promoting {decision.cluster_name} "
                 f"but it was not promoted during organize."

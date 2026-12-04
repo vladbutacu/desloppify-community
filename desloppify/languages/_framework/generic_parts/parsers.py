@@ -98,6 +98,32 @@ def parse_json(output: str, scan_path: Path) -> list[dict]:
     return entries
 
 
+def parse_shellcheck(output: str, scan_path: Path) -> list[dict]:
+    """Parse one compact JSON array per ShellCheck invocation."""
+    del scan_path
+    entries: list[dict] = []
+    for line in output.split("\n"):
+        if not line.strip():
+            continue
+        items = _load_json_output(line, parser_name="shellcheck")
+        if not isinstance(items, list):
+            raise ToolParserError("ShellCheck output must contain JSON arrays")
+        for item in items:
+            if not isinstance(item, dict):
+                raise ToolParserError("ShellCheck finding must be an object")
+            filename = item.get("file")
+            location = _coerce_line(item.get("line"))
+            message = item.get("message")
+            if not filename or location is None or not message:
+                raise ToolParserError("ShellCheck finding is missing its location or message")
+            level = item.get("level")
+            severity = level if level in ("error", "warning") else "note"
+            code = item.get("code")
+            rule = f" [SC{code}]" if isinstance(code, int) else ""
+            entries.append({"file": filename, "line": location, "message": f"{severity}: {message}{rule}"})
+    return entries
+
+
 def parse_ktlint(output: str, scan_path: Path) -> list[dict]:
     """Parse ktlint's per-file JSON objects containing nested errors."""
     del scan_path
@@ -339,6 +365,7 @@ PARSERS: dict[str, ToolParser] = {
     "gnu": parse_gnu,
     "golangci": parse_golangci,
     "json": parse_json,
+    "shellcheck": parse_shellcheck,
     "ktlint": parse_ktlint,
     "credo": parse_credo,
     "phpstan": parse_phpstan,
@@ -366,4 +393,5 @@ __all__ = [
     "parse_phpstan",
     "parse_next_lint",
     "parse_rubocop",
+    "parse_shellcheck",
 ]

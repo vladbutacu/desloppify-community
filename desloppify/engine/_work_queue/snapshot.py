@@ -13,6 +13,7 @@ from desloppify.engine._plan.cluster_semantics import (
 from desloppify.engine._plan.constants import (
     WORKFLOW_DEFERRED_DISPOSITION_ID,
     WORKFLOW_RUN_SCAN_ID,
+    is_synthetic_id,
 )
 from desloppify.engine._plan.refresh_lifecycle import (
     LIFECYCLE_PHASE_ASSESSMENT_POSTFLIGHT,
@@ -599,6 +600,22 @@ def build_queue_snapshot(
         postflight_workflow_items=p.postflight_workflow_items,
         triage_items=p.triage_items,
     )
+
+    # Stale synthetic entries can leave every phase empty while findings
+    # remain actionable. Keep this recovery outside triage-start policy.
+    if (
+        not execution_items
+        and effective_plan is not None
+        and not _live_planned_queue_ids(effective_plan)
+        and any(
+            isinstance(item, str) and is_synthetic_id(item)
+            for item in effective_plan.get("queue_order", [])
+        )
+    ):
+        clustered = _all_cluster_issue_ids(effective_plan)
+        execution_items = [item for item in p.objective_items if item["id"] not in clustered]
+        if execution_items:
+            phase = LIFECYCLE_PHASE_EXECUTE
 
     execution_ids = {item.get("id", "") for item in execution_items}
     backlog_items = _build_backlog(p, execution_ids)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 
@@ -27,6 +27,7 @@ from .stage_prompts import (
     build_sense_check_structure_prompt,
 )
 from .stage_prompts_sense import build_sense_check_value_prompt
+from .stage_prompts_instruction_shared import with_triage_directive
 
 
 def _noop_log(_msg: str) -> None:
@@ -116,8 +117,10 @@ def _structure_batch_config(
     )
 
 
-def _write_batch_prompt(config: SenseBatchConfig) -> None:
+def _write_batch_prompt(config: SenseBatchConfig, triage_directive: str) -> SenseBatchConfig:
+    config = replace(config, prompt=with_triage_directive(config.prompt, triage_directive))
     safe_write_text(config.prompt_file, config.prompt)
+    return config
 
 
 def _content_tasks_and_meta(
@@ -133,6 +136,7 @@ def _content_tasks_and_meta(
     policy_text: str,
     content_mode: str,
     cli_command: str,
+    triage_directive: str,
     log: Callable[[str], None],
 ) -> tuple[dict[int, Callable[[], TriageStageRunResult]], list[tuple[str, Path]]]:
     tasks: dict[int, Callable[[], TriageStageRunResult]] = {}
@@ -150,7 +154,7 @@ def _content_tasks_and_meta(
             mode=content_mode,
             cli_command=cli_command,
         )
-        _write_batch_prompt(config)
+        config = _write_batch_prompt(config, triage_directive)
         batch_meta.append((config.label, config.output_file))
         if not dry_run:
             tasks[i] = partial(
@@ -293,6 +297,7 @@ def run_sense_check(
     reload_plan: Callable[[], dict] | None = None,
     append_run_log=None,
     state: dict | None = None,
+    triage_directive: str = "",
 ) -> TriageStageRunResult:
     """Run sense-check via parallel codex subprocess batches (content → structure → value)."""
     _log = append_run_log or _noop_log
@@ -325,6 +330,7 @@ def run_sense_check(
         policy_text=policy_text,
         content_mode=content_mode,
         cli_command=cli_command,
+        triage_directive=triage_directive,
         log=_log,
     )
     structure_plan = dict(scoped_plan)
@@ -337,7 +343,7 @@ def run_sense_check(
         mode=structure_mode,
         cli_command=cli_command,
     )
-    _write_batch_prompt(structure_config)
+    structure_config = _write_batch_prompt(structure_config, triage_directive)
     batch_meta.append((structure_config.label, structure_config.output_file))
     print(colorize("    Structure batch: global dependency check", "dim"))
     _log("sense-check-structure batch=global")
@@ -371,7 +377,7 @@ def run_sense_check(
             mode=structure_mode,
             cli_command=cli_command,
         )
-        _write_batch_prompt(structure_config)
+        structure_config = _write_batch_prompt(structure_config, triage_directive)
 
     structure_tasks: dict[int, Callable[[], TriageStageRunResult]] = {
         0: partial(
@@ -415,7 +421,7 @@ def run_sense_check(
         mode=value_mode,
         cli_command=cli_command,
     )
-    _write_batch_prompt(value_config)
+    value_config = _write_batch_prompt(value_config, triage_directive)
     batch_meta.append((value_config.label, value_config.output_file))
     print(colorize("    Value batch: YAGNI/KISS pass", "dim"))
     _log("sense-check-value batch=global")

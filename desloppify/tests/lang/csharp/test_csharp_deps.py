@@ -182,6 +182,114 @@ class Program {
     assert graph[str(unused)]["importer_count"] == 0
 
 
+def test_build_dep_graph_resolves_fully_qualified_type_reference_without_using(tmp_path):
+    program = tmp_path / "Program.cs"
+    service = tmp_path / "Service.cs"
+    sibling = tmp_path / "Sibling.cs"
+    program.write_text(
+        "namespace Demo.App;\nclass Program { Demo.Services.Service service; }"
+    )
+    service.write_text("namespace Demo.Services;\nclass Service {}")
+    sibling.write_text("namespace Demo.Services;\nclass Sibling {}")
+
+    graph = build_dep_graph(tmp_path)
+
+    assert graph[str(program)]["imports"] == {str(service)}
+    assert graph[str(service)]["importers"] == {str(program)}
+    assert graph[str(sibling)]["importer_count"] == 0
+
+
+def test_build_dep_graph_resolves_fully_qualified_static_method_chain(tmp_path):
+    program = tmp_path / "Program.cs"
+    target = tmp_path / "VocabCommand.cs"
+    sibling = tmp_path / "OtherCommand.cs"
+    program.write_text(
+        "class Program { void Run() { "
+        "ScentVerdict.Cli.Commands.NoteModel.VocabCommand.Create(); } }"
+    )
+    target.write_text(
+        "namespace ScentVerdict.Cli.Commands.NoteModel;\n"
+        "class VocabCommand { public static object Create() => new(); }"
+    )
+    sibling.write_text(
+        "namespace ScentVerdict.Cli.Commands.NoteModel;\nclass OtherCommand {}"
+    )
+
+    graph = build_dep_graph(tmp_path)
+
+    assert graph[str(program)]["imports"] == {str(target)}
+    assert graph[str(sibling)]["importer_count"] == 0
+
+
+def test_build_dep_graph_child_namespace_using_does_not_link_parent_namespace(
+    tmp_path,
+):
+    (tmp_path / "App.csproj").write_text(
+        "<Project Sdk='Microsoft.NET.Sdk'><PropertyGroup>"
+        "<RootNamespace>Demo.Services</RootNamespace>"
+        "</PropertyGroup></Project>"
+    )
+    program = tmp_path / "Program.cs"
+    used = tmp_path / "Used.cs"
+    root = tmp_path / "RootType.cs"
+    program.write_text(
+        "using Demo.Services.Child;\n"
+        "namespace Demo.App;\n"
+        "class Program { ChildService service; }"
+    )
+    used.write_text("namespace Demo.Services.Child;\nclass ChildService {}")
+    root.write_text("class ChildService {}")
+
+    graph = build_dep_graph(tmp_path)
+
+    assert graph[str(program)]["imports"] == {str(used)}
+    assert graph[str(root)]["importer_count"] == 0
+
+
+def test_build_dep_graph_links_property_receiver_method_target(tmp_path):
+    test = tmp_path / "tests" / "StoreBehaviorTests.cs"
+    store = tmp_path / "Store.cs"
+    inventory = tmp_path / "Inventory.cs"
+    audit_log = tmp_path / "AuditLog.cs"
+    unused = tmp_path / "UnusedSibling.cs"
+    nested_probe = tmp_path / "NestedProbe.cs"
+    test.parent.mkdir()
+    test.write_text(
+        "using Sample;\n"
+        "namespace Sample.Tests;\n"
+        "class StoreBehaviorTests { void Run() { var store = new Store(); "
+        "store.Items.Add(2); store.Items.Take(3); var stock = store.Items.Stock; } }"
+    )
+    store.write_text(
+        "namespace Sample;\n"
+        "class Store { public Inventory Items { get; } = new(); "
+        "public void Restock(int amount) { Items.Add(amount); } "
+        "class NestedStore { public AuditLog Items { get; } = new(); } }\n"
+        "class AlternateStore { public AuditLog Items { get; } = new(); }"
+    )
+    inventory.write_text(
+        "namespace Sample;\n"
+        "class Inventory { public int Stock { get; private set; } "
+        "public void Add(int amount) { Stock += amount; } "
+        "public bool Take(int amount) { Stock -= amount; return true; } }"
+    )
+    audit_log.write_text("namespace Sample;\nclass AuditLog { public void Read() {} }")
+    unused.write_text("namespace Sample;\nclass UnusedSibling { public int Read() => 42; }")
+    nested_probe.write_text(
+        "namespace Sample;\n"
+        "class NestedProbe { void Run() { var nested = new NestedStore(); "
+        "nested.Items.Read(); } }"
+    )
+
+    graph = build_dep_graph(tmp_path)
+
+    assert str(store) in graph[str(test)]["imports"]
+    assert str(inventory) in graph[str(test)]["imports"]
+    assert str(audit_log) not in graph[str(test)]["imports"]
+    assert str(audit_log) in graph[str(nested_probe)]["imports"]
+    assert graph[str(unused)]["importer_count"] == 0
+
+
 def test_build_dep_graph_namespace_using_preserves_extension_method_reference(tmp_path):
     program = tmp_path / "Program.cs"
     extension = tmp_path / "TextExtensions.cs"

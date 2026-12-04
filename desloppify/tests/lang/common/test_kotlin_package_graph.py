@@ -226,3 +226,82 @@ def test_ambiguous_star_candidate_does_not_fall_through_to_other_package(
         },
     )
     assert graph["Use.kt"]["imports"] == set()
+
+
+def test_same_package_top_level_functions_and_properties_connect_tests(
+    tmp_path, monkeypatch
+):
+    source = "core/ui/src/test/kotlin/ScreenTest.kt"
+    helpers = "core/ui/src/main/kotlin/Presentation.kt"
+    graph = graph_for(
+        tmp_path,
+        monkeypatch,
+        {
+            source: "package ui\nfun testScreen() = format() + title\n",
+            helpers: 'package ui\nfun format() = "screen"\nval title = "Home"\n',
+        },
+    )
+    assert graph[source]["imports"] == {helpers}
+    assert graph[helpers]["importers"] == {source}
+
+
+def test_same_package_function_and_property_names_respect_shadowing_and_ambiguity(
+    tmp_path, monkeypatch
+):
+    graph = graph_for(
+        tmp_path,
+        monkeypatch,
+        {
+            "Shadowed.kt": "package ui\nfun test(format: () -> String, title: String) = format() + title\n",
+            "Ambiguous.kt": "package ui\nfun test() = duplicate() + subtitle\n",
+            "One.kt": 'package ui\nfun format() = "one"\nval title = "one"\nfun duplicate() = "one"\nval subtitle = "one"\n',
+            "Two.kt": 'package ui\nfun duplicate() = "two"\nval subtitle = "two"\n',
+        },
+    )
+    assert graph["Shadowed.kt"]["imports"] == set()
+    assert graph["Ambiguous.kt"]["imports"] == set()
+
+
+def test_same_package_property_receiver_resolves_without_member_name_guessing(
+    tmp_path, monkeypatch
+):
+    graph = graph_for(
+        tmp_path,
+        monkeypatch,
+        {
+            "Use.kt": "package ui\nfun use(other: Any) = config.enabled + other.title\n",
+            "Config.kt": 'package ui\nval config = 1\nval enabled = true\nval title = "title"\n',
+        },
+    )
+    assert graph["Use.kt"]["imports"] == {"Config.kt"}
+
+
+def test_named_argument_labels_do_not_create_same_package_edges(tmp_path, monkeypatch):
+    graph = graph_for(
+        tmp_path,
+        monkeypatch,
+        {
+            "Use.kt": "package ui\nfun use() = create(enabled = true)\n",
+            "Factory.kt": "package ui\nfun create(enabled: Boolean) = enabled\n",
+            "Flags.kt": "package ui\nval enabled = true\n",
+        },
+    )
+    assert graph["Use.kt"]["imports"] == {"Factory.kt"}
+
+
+def test_implicit_lambda_it_does_not_shadow_real_same_package_it_references(
+    tmp_path, monkeypatch
+):
+    graph = graph_for(
+        tmp_path,
+        monkeypatch,
+        {
+            "ImplicitLambda.kt": "package ui\nfun use() = listOf(1).map { it + 1 }\nfun invoke() = listOf({ 1 }).map { it() }\nfun nested() = listOf(1).map { listOf(2).map { x -> x + it } }\n",
+            "ExplicitEmptyLambda.kt": "package ui\nfun use() = run { -> it }\n",
+            "DirectReference.kt": "package ui\nfun use() = it\n",
+            "Values.kt": "package ui\nval it = 1\n",
+        },
+    )
+    assert graph["ImplicitLambda.kt"]["imports"] == set()
+    assert graph["DirectReference.kt"]["imports"] == {"Values.kt"}
+    assert graph["ExplicitEmptyLambda.kt"]["imports"] == {"Values.kt"}

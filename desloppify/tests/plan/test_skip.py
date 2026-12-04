@@ -7,7 +7,7 @@ from desloppify.engine._plan.operations.cluster import (
     create_cluster,
     remove_from_cluster,
 )
-from desloppify.engine._plan.operations.lifecycle import purge_ids
+from desloppify.engine._plan.operations.lifecycle import purge_ids, set_focus
 from desloppify.engine._plan.operations.meta import append_log_entry
 from desloppify.engine._plan.operations.queue import move_items
 from desloppify.engine._plan.operations.skip import (
@@ -121,6 +121,53 @@ def test_skip_clears_focus_when_focused_cluster_has_no_queue_members():
     assert plan["active_cluster"] is None
 
 
+def test_adding_skipped_member_to_manual_cluster_keeps_it_out_of_queue():
+    plan = _plan_with_queue("existing", "skipped")
+    skip_items(plan, ["skipped"], kind="permanent", note="reviewed")
+    skip_entry = plan["skipped"]["skipped"].copy()
+    cluster = create_cluster(plan, "my-cluster")
+
+    assert add_to_cluster(plan, "my-cluster", ["skipped", "new"]) == 2
+
+    validate_plan(plan)
+    assert cluster["issue_ids"] == ["skipped", "new"]
+    assert plan["queue_order"] == ["existing", "new"]
+    assert plan["skipped"] == {"skipped": skip_entry}
+
+
+def test_adding_queued_work_reopens_completed_manual_cluster():
+    plan = _plan_with_queue("new")
+    cluster = create_cluster(plan, "history")
+    cluster["issue_ids"] = ["historical"]
+    cluster["execution_status"] = "done"
+    cluster["action_steps"] = [{"title": "Fix historical finding", "done": True}]
+    skip_items(plan, ["skipped"], kind="permanent", note="reviewed")
+
+    add_to_cluster(plan, "history", ["skipped"])
+    assert cluster["execution_status"] == "done"
+
+    add_to_cluster(plan, "history", ["new"])
+    set_focus(plan, "history")
+
+    assert plan["active_cluster"] == "history"
+    assert cluster["execution_status"] == "active"
+    assert cluster["issue_ids"] == ["historical", "skipped", "new"]
+    assert cluster["action_steps"] == [{"title": "Fix historical finding", "done": True}]
+    assert plan["queue_order"] == ["new"]
+
+
+def test_adding_existing_member_back_to_queue_reactivates_completed_cluster():
+    plan = _plan_with_queue()
+    cluster = create_cluster(plan, "history")
+    cluster["issue_ids"] = ["returning"]
+    cluster["execution_status"] = "done"
+
+    assert add_to_cluster(plan, "history", ["returning"]) == 0
+
+    assert plan["queue_order"] == ["returning"]
+    assert cluster["execution_status"] == "active"
+
+
 # ---------------------------------------------------------------------------
 # unskip_items
 # ---------------------------------------------------------------------------
@@ -134,6 +181,20 @@ def test_unskip_temporary():
     assert protected == []
     assert "b" in plan["queue_order"]
     assert "b" not in plan["skipped"]
+
+
+def test_unskip_reactivates_completed_manual_cluster_member():
+    plan = _plan_with_queue("a")
+    cluster = create_cluster(plan, "history")
+    cluster["issue_ids"] = ["a"]
+    cluster["execution_status"] = "done"
+    skip_items(plan, ["a"], kind="temporary")
+
+    count, _, _ = unskip_items(plan, ["a"])
+
+    assert count == 1
+    assert cluster["execution_status"] == "active"
+    assert plan["queue_order"] == ["a"]
 
 
 def test_unskip_permanent_with_note_is_protected():

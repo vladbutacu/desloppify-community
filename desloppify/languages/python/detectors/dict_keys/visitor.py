@@ -25,10 +25,23 @@ class DictKeyVisitor(ast.NodeVisitor):
     def __init__(self, filepath: str):
         self.filepath = filepath
         self._scopes: list[dict[str, TrackedDict]] = []
+        self._assigned_names: list[set[str]] = []
+        self.statement_blocks: dict[int, tuple[ast.AST, str]] = {}
         self._class_dicts: dict[str, TrackedDict] = {}  # self.x dicts
         self._in_init_or_setup = False
         self._issues: list[dict] = []
         self._dict_literals: list[dict] = []  # for schema drift
+
+    def generic_visit(self, node: ast.AST) -> None:
+        for field, value in ast.iter_fields(node):
+            if isinstance(value, list):
+                for child in value:
+                    if isinstance(child, ast.stmt):
+                        self.statement_blocks[child.lineno] = node, field
+                    if isinstance(child, ast.AST):
+                        self.visit(child)
+            elif isinstance(value, ast.AST):
+                self.visit(value)
 
     def _current_scope(self) -> dict[str, TrackedDict]:
         return self._scopes[-1] if self._scopes else {}
@@ -70,7 +83,9 @@ class DictKeyVisitor(ast.NodeVisitor):
         prev_init = self._in_init_or_setup
         self._in_init_or_setup = node.name in ("__init__", "setUp", "setup")
         self._scopes.append({})
+        self._assigned_names.append({argument.arg for argument in ast.walk(node.args) if isinstance(argument, ast.arg)})
         self.generic_visit(node)
+        self._assigned_names.pop()
         scope = self._scopes.pop()
         self._issues.extend(analyze_scope_issues(self, scope, node.name))
         self._in_init_or_setup = prev_init
@@ -99,6 +114,8 @@ class DictKeyVisitor(ast.NodeVisitor):
             name = _get_name(target)
             if name:
                 self._check_dict_creation(name, node.value, node.lineno)
+                if self._assigned_names:
+                    self._assigned_names[-1].add(name)
                 # Attribute assignments are escape boundaries: the dict
                 # leaves local ownership even though it is created here.
                 if isinstance(target, ast.Attribute):
@@ -142,6 +159,9 @@ class DictKeyVisitor(ast.NodeVisitor):
         if provenance is None:
             return
         initial_keys, keyset_is_open = provenance
+        block, _ = self.statement_blocks.get(line, (None, ""))
+        if self._assigned_names and name in self._assigned_names[-1]:
+            keyset_is_open |= not isinstance(block, (ast.FunctionDef, ast.AsyncFunctionDef))
 
         if isinstance(value, ast.Dict):
             # Collect dict literal for schema drift
@@ -256,14 +276,18 @@ class DictKeyVisitor(ast.NodeVisitor):
                             td.bulk_read = True
         self.generic_visit(node)
 
-    def visit_For(self, node: ast.For):
+    def visit_For(self, node: ast.For | ast.AsyncFor):
         """Handle `for x in d` — bulk read."""
         name = _get_name(node.iter)
         if name:
             td = self._get_tracked(name)
             if td:
                 td.bulk_read = True
+        if isinstance(node.iter, (ast.List, ast.Tuple, ast.Set)):
+            mark_returned_or_passed(self, node.iter)
         self.generic_visit(node)
+
+    visit_AsyncFor = visit_For
 
     def visit_Starred(self, node: ast.Starred):
         """Handle {**d} or func(*d)."""

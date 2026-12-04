@@ -74,7 +74,8 @@ LUA_SPEC = TreeSitterLangSpec(
         (function_call
             name: (identifier) @_fn
             arguments: (arguments
-                (string) @path)) @import
+                (string) @path)
+            (#eq? @_fn "require")) @import
     """,
     resolve_import=resolve_lua_import,
     log_patterns=(

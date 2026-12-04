@@ -21,7 +21,7 @@ from desloppify.state_io import load_state, save_state
 def test_review_import_preserves_scope_for_later_review(
     tmp_path, import_review, scan_path, assessment_only
 ):
-    # A src directory makes scope loss fall back to a different scan target.
+    # A src directory makes accidental scope loss visible for scans scoped elsewhere.
     (tmp_path / "src").mkdir()
     (tmp_path / "packages" / "app").mkdir(parents=True)
     state_file = tmp_path / "state-typescript.json"
@@ -63,5 +63,5 @@ def test_review_import_preserves_scope_for_later_review(
         )
         _resolve_default_path(args)
 
-    expected_path = tmp_path / (scan_path if scan_path is not None else "src")
+    expected_path = tmp_path / (scan_path if scan_path is not None else ".")
     assert args.path == str(expected_path.resolve())

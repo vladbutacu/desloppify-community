@@ -6,6 +6,8 @@ from typing import Any
 
 from desloppify.engine._plan.cluster_membership import cluster_issue_ids
 from desloppify.engine._plan.cluster_semantics import (
+    ACTION_TYPE_AUTO_FIX,
+    ACTION_TYPE_MANUAL_FIX,
     cluster_autofix_hint,
     infer_cluster_action_type,
     infer_cluster_execution_policy,
@@ -161,6 +163,13 @@ def _build_cluster_meta(
 
     action = cluster_data.get("action") or ""
     autofix_hint = cluster_autofix_hint(cluster_data, detector=detector)
+    if action_type == ACTION_TYPE_AUTO_FIX and (
+        not autofix_hint
+        or any(member.get("primary_command") != autofix_hint for member in members)
+    ):
+        action_type = ACTION_TYPE_MANUAL_FIX
+        action = ""
+        autofix_hint = None
     if autofix_hint:
         primary_command = f"desloppify next --cluster {cluster_name} --count 10"
     else:

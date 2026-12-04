@@ -39,6 +39,12 @@ def test_has_core_phases():
     assert "go vet" in labels
 
 
+def test_golangci_lint_uses_v2_json_output_flag():
+    from desloppify.languages.go import GO_LINT_COMMAND
+
+    assert GO_LINT_COMMAND == "golangci-lint run --output.json.path stdout"
+
+
 def test_integration_depth_full():
     cfg = get_lang("go")
     assert cfg.integration_depth == "full"

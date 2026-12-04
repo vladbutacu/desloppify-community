@@ -8,6 +8,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from desloppify.base.subjective_dimension_catalog import DISPLAY_NAMES
+from desloppify.engine._plan.cluster_membership import cluster_issue_ids
+from desloppify.engine._plan.cluster_semantics import EXECUTION_STATUS_DONE
 from desloppify.engine._plan.schema import PlanModel
 from desloppify.engine._plan.triage.core import detect_recurring_patterns
 from desloppify.engine._scoring.results.impact import get_dimension_for_detector
@@ -270,6 +272,7 @@ def dimension_trajectories(
     work_items: dict[str, dict[str, Any]],
     window: int = 5,
 ) -> dict[str, DimensionTrajectory]:
+    """Count timestamped resolutions since the first dated scan in the window."""
     recent = [entry for entry in scan_history if isinstance(entry, dict)][-window:]
     historical: dict[str, list[float]] = defaultdict(list)
     for entry in recent:
@@ -286,10 +289,16 @@ def dimension_trajectories(
                 historical[str(name)].append(round(strict, 2))
 
     investment_by_dim: Counter[str] = Counter()
+    since = min(
+        (timestamp for entry in recent
+         if (timestamp := _parse_iso_datetime(entry.get("timestamp"))) is not None),
+        default=None,
+    )
     for issue in work_items.values():
-        if not isinstance(issue, dict):
+        if since is None or not isinstance(issue, dict):
             continue
-        if issue.get("resolved_at") or str(issue.get("status", "")) in _ACTIVELY_RESOLVED_STATUSES:
+        resolved_at = _parse_iso_datetime(issue.get("resolved_at"))
+        if resolved_at is not None and resolved_at >= since:
             investment_by_dim[_dimension_name_for_issue(issue)] += 1
 
     names = set(historical) | {
@@ -437,9 +446,7 @@ def completed_cluster_summary_from_plan(
     last_completed_at = str(meta.get("last_completed_at", ""))
     completed = plan.get("completed_clusters", [])
     summaries: list[CompletedClusterSummary] = []
-    if not isinstance(completed, list):
-        return summaries
-    for cluster in completed:
+    for cluster in completed if isinstance(completed, list) else []:
         if not isinstance(cluster, dict):
             continue
         completed_at = str(cluster.get("completed_at", ""))
@@ -454,7 +461,25 @@ def completed_cluster_summary_from_plan(
                 completed_at=completed_at,
             )
         )
-    return summaries[-10:]
+    completion_times = {
+        entry["cluster_name"]: entry.get("timestamp", "")
+        for entry in plan.get("execution_log", [])
+        if isinstance(entry, dict) and entry.get("action") == "cluster_done" and entry.get("cluster_name")
+    }
+    recorded_names = {item.name for item in summaries}
+    for name, cluster in plan.get("clusters", {}).items():
+        if name in recorded_names or cluster.get("auto") or cluster.get("execution_status") != EXECUTION_STATUS_DONE:
+            continue
+        issue_ids = cluster_issue_ids(cluster)
+        if not issue_ids:
+            continue
+        summaries.append(CompletedClusterSummary(
+            name=name,
+            thesis=str(cluster.get("thesis") or cluster.get("description") or "").strip(),
+            issue_count=len(issue_ids),
+            completed_at=completion_times.get(name, ""),
+        ))
+    return sorted(summaries, key=lambda item: item.completed_at)[-10:]
 
 
 def execution_pattern_analysis(
@@ -490,7 +515,7 @@ def execution_pattern_analysis(
         for entry in relevant
         if entry.get("action") == "cluster_done" and isinstance(entry.get("issue_ids"), list)
     ]
-    denominator = total_resolved + total_done + total_skipped
+    denominator = total_resolved + total_skipped
     skip_rate = round(total_skipped / denominator, 3) if denominator else 0.0
     avg_cluster_size = round(sum(cluster_sizes) / len(cluster_sizes), 2) if cluster_sizes else 0.0
     return ExecutionPatterns(
@@ -649,9 +674,12 @@ def collect_strategist_input(
     open_review, resolved_review = _open_review_and_resolved_review_issues(state)
     recurring = detect_recurring_patterns(open_review, resolved_review)
     progression = progression_events or []
-    completed_clusters = completed_cluster_summary_from_progression(progression)
-    if not completed_clusters:
-        completed_clusters = completed_cluster_summary_from_plan(plan, meta)
+    completed_clusters = {
+        cluster.name: cluster for cluster in completed_cluster_summary_from_progression(progression)
+    }
+    completed_clusters.update(
+        (cluster.name, cluster) for cluster in completed_cluster_summary_from_plan(plan, meta)
+    )
 
     inventory = lifecycle_inventory(state, plan)
 
@@ -673,7 +701,7 @@ def collect_strategist_input(
         ),
         file_churn=file_churn_hotspots(work_items if isinstance(work_items, dict) else {}),
         rework_loops=rework_loop_detection(work_items if isinstance(work_items, dict) else {}),
-        completed_clusters=completed_clusters,
+        completed_clusters=sorted(completed_clusters.values(), key=lambda cluster: cluster.completed_at)[-10:],
         execution_patterns=execution_pattern_analysis(
             plan.get("execution_log", []) if isinstance(plan.get("execution_log"), list) else []
         ),

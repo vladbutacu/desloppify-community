@@ -180,7 +180,10 @@ def matched_ignore_pattern(
     ignore_metadata: Mapping[str, Any] | None = None,
 ) -> str | None:
     """Return the ignore pattern that matched, if any."""
-    fingerprint = issue_suppression_fingerprint(issue) if issue else None
+    fingerprint = None
+    # Coverage findings describe a file's aggregate metrics, which can match unrelated files.
+    if issue and not issue_id.startswith("test_coverage::"):
+        fingerprint = issue_suppression_fingerprint(issue)
     for pattern in ignore_patterns:
         if "*" in pattern:
             target = issue_id if "::" in pattern else file

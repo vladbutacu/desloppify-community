@@ -49,6 +49,7 @@ from .orchestrator_codex_pipeline_execution import (
 )
 from .orchestrator_common import STAGES, run_stamp
 from .stage_prompts import build_stage_prompt
+from .stage_prompts_instruction_shared import configured_triage_directive
 from ..stages.helpers import value_check_targets
 _STAGE_HANDLERS: dict[str, StageHandler] = DEFAULT_STAGE_HANDLERS
 
@@ -105,27 +106,100 @@ def _read_stage_output(output_file: Path) -> str:
 
 
 
-def _write_desloppify_cli_helper(run_dir: Path, state_path: Path | None = None) -> Path:
-    """Create an exact CLI wrapper so codex subagents use this checkout + interpreter."""
-    package_root = Path(desloppify.__file__).resolve().parent.parent
-    script_path = run_dir / "run_desloppify.sh"
-    python_command = f"{shlex.quote(sys.executable)} -m desloppify.cli"
-    script = (
-        "#!/bin/sh\n"
-        f"export PYTHONPATH={shlex.quote(str(package_root))}${{PYTHONPATH:+:$PYTHONPATH}}\n"
-    )
-    if state_path is None:
-        script += f'exec {python_command} "$@"\n'
-    else:
-        script += (
-            f'[ "$#" -gt 0 ] || exec {python_command} "$@"\n'
-            'command_name=$1\n'
-            'shift\n'
-            f'exec {python_command} "$command_name" --state '
-            f'{shlex.quote(str(state_path))} "$@"\n'
+def _powershell_literal(value: str) -> str:
+    """Quote a literal for use in a single-quoted PowerShell string."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _cli_helper_command(helper_path: Path) -> str:
+    """Return the shell command prefix needed to invoke the helper script."""
+    if sys.platform == "win32":
+        return (
+            "pwsh -NoLogo -NoProfile -File "
+            f"{_powershell_literal(str(helper_path))}"
         )
+    return shlex.quote(str(helper_path))
+
+
+def _write_desloppify_cli_helper(
+    run_dir: Path,
+    state_path: Path | None = None,
+    lang_name: str | None = None,
+) -> Path:
+    """Create a shell-native CLI wrapper pinned to this checkout and run state."""
+    package_root = Path(desloppify.__file__).resolve().parent.parent
+    python_executable = sys.executable
+    state_value = None
+    if state_path is not None:
+        state_file = Path(state_path)
+        if not state_file.is_absolute():
+            state_file = get_project_root() / state_file
+        state_value = str(state_file.resolve())
+
+    if sys.platform == "win32":
+        script_path = run_dir / "run_desloppify.ps1"
+        script_lines = [
+            "param([Parameter(ValueFromRemainingArguments = $true)]"
+            "[string[]]$CliArgs)",
+            "$ErrorActionPreference = 'Stop'",
+            f"$packageRoot = {_powershell_literal(str(package_root))}",
+            "if ($env:PYTHONPATH) {",
+            "  $env:PYTHONPATH = $packageRoot + [IO.Path]::PathSeparator + $env:PYTHONPATH",
+            "} else {",
+            "  $env:PYTHONPATH = $packageRoot",
+            "}",
+            f"$python = {_powershell_literal(python_executable)}",
+            "$arguments = @()",
+        ]
+        if lang_name:
+            script_lines.append(
+                f"$arguments += @('--lang', {_powershell_literal(lang_name)})"
+            )
+        script_lines.extend(
+            [
+                "$cliArgs = @($CliArgs)",
+                "if ($cliArgs.Count -gt 0) {",
+                "  $arguments += $cliArgs[0]",
+            ]
+        )
+        if state_value:
+            script_lines.append(
+                f"  $arguments += @('--state', {_powershell_literal(state_value)})"
+            )
+        script_lines.extend(
+            [
+                "  if ($cliArgs.Count -gt 1) {",
+                "    $arguments += $cliArgs[1..($cliArgs.Count - 1)]",
+                "  }",
+                "}",
+                "& $python -m desloppify.cli @arguments",
+                "exit $LASTEXITCODE",
+            ]
+        )
+        script = "\n".join(script_lines) + "\n"
+    else:
+        script_path = run_dir / "run_desloppify.sh"
+        python_command = f"{shlex.quote(python_executable)} -m desloppify.cli"
+        lang_args = (
+            f"--lang {shlex.quote(lang_name)} " if lang_name else ""
+        )
+        script = (
+            "#!/bin/sh\n"
+            f"export PYTHONPATH={shlex.quote(str(package_root))}${{PYTHONPATH:+:$PYTHONPATH}}\n"
+            f'[ "$#" -gt 0 ] || exec {python_command} {lang_args}"$@"\n'
+        )
+        if state_value is None:
+            script += f'exec {python_command} {lang_args}"$@"\n'
+        else:
+            script += (
+                'command_name=$1\n'
+                'shift\n'
+                f'exec {python_command} {lang_args}"$command_name" --state '
+                f'{shlex.quote(state_value)} "$@"\n'
+            )
     safe_write_text(script_path, script)
-    os.chmod(script_path, 0o700)
+    if sys.platform != "win32":
+        os.chmod(script_path, 0o700)
     return script_path
 def _stage_execution_dependencies(
     stage_runner_fn=None,
@@ -217,6 +291,7 @@ def _run_stage_sequence(
                 dry_run=pipeline_context.dry_run,
                 append_run_log=pipeline_context.append_run_log,
                 state=pipeline_context.state,
+                triage_directive=pipeline_context.triage_directive,
             ),
             handlers=_STAGE_HANDLERS,
             dependencies=_stage_execution_dependencies(stage_runner_override()),
@@ -396,6 +471,7 @@ def run_codex_pipeline(
     cli_helper = _write_desloppify_cli_helper(
         run_dir,
         getattr(runtime, "state_path", None),
+        getattr(args, "lang", None) or state.get("lang"),
     )
     runner_label = active_runner_name()
     append_run_log(
@@ -417,8 +493,9 @@ def run_codex_pipeline(
         output_dir=output_dir,
         logs_dir=logs_dir,
         run_log_path=run_log_path,
-        cli_command=str(cli_helper),
+        cli_command=_cli_helper_command(cli_helper),
         append_run_log=append_run_log,
+        triage_directive=configured_triage_directive(getattr(runtime, "config", {})),
     )
 
     print(colorize(f"  Run artifacts: {pipeline_context.run_dir}", "dim"))

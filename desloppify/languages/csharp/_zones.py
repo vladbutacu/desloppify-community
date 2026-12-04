@@ -25,12 +25,17 @@ CSHARP_ENTRY_PATTERNS = [
     ".designer.cs",
 ]
 
+_TEST_PROJECT_DIRS = [
+    "*." + "".join(f"[{char.lower()}{char.upper()}]" for char in suffix) + "/*"
+    for suffix in ("Test", "Tests", "UnitTests", "IntegrationTests")
+]
+
 CSHARP_ZONE_RULES = [
     ZoneRule(
         Zone.GENERATED,
         [".g.cs", ".designer.cs", ".razor.g.cs", ".cshtml.g.cs", "/obj/", "/bin/"],
     ),
-    ZoneRule(Zone.TEST, [".Tests.cs", "Tests.cs", "Test.cs", "/Tests/", "/test/"]),
+    ZoneRule(Zone.TEST, ["*Tests.cs", "*Test.cs", "/Tests/", "/test/", *_TEST_PROJECT_DIRS]),
     ZoneRule(
         Zone.CONFIG,
         [

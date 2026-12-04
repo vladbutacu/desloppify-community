@@ -154,8 +154,10 @@ and think the fix has value, cluster them. These are judgment calls, not factual
 1. **Filter:** which issues are genuine (from the observe assessments table)?
 2. **Map:** for each genuine issue, what file/directory does it touch?
 3. **Group:** which issues share files or directories? These become clusters.
-4. **Skip:** which issues should be skipped? Apply YAGNI: if the fix is more complex than the
-   problem, skip it. Valid skip reasons:
+4. **Disposition:** decide which issues are worth fixing and follow the configured triage
+   directive. For a temporary deferral, assign the issue to a cluster in the ledger and
+   explain the deferral in the blueprint. A ledger skip is permanent. Apply YAGNI when
+   deciding whether a permanent skip is appropriate. Valid skip reasons:
    - "the fix would add a 50-line abstraction to save 3 lines of duplication"
    - "the current code is clear and simple despite being theoretically suboptimal"
    - "observe verdict: not-worth-it — the improvement is marginal"
@@ -250,14 +252,17 @@ def _organize_instructions(mode: PromptMode = "self_record") -> str:
    ```
 3. Create clusters as specified in the blueprint:
    `desloppify plan cluster create <name> --description "..."`
-4. Add issues: `desloppify plan cluster add <name> <patterns...>`
+4. Add issues: `desloppify plan cluster add <name> <patterns...>`.
+   Apply any temporary deferral after adding the issue to its cluster:
+   `desloppify plan skip <pattern> --reason "<reason from reflect>"`.
+   Keep the deferred issue in its cluster for ledger validation.
 5. Execute ALL backlog decisions from the reflect stage's `## Backlog Decisions` section:
    - **promote**: `desloppify plan promote auto/<cluster-name>`
    - **skip**: no CLI action needed — the cluster stays in backlog, skip is documented
    - **supersede**: absorb into the named review cluster (already handled by clustering above)
    - With placement: `desloppify plan promote <pattern> before -t <target>`
 6. Add steps that consolidate: one step per file or logical change, NOT one step per issue
-   Link every issue addressed by each step with `--issue-refs`, including all members of a consolidated small cluster.
+   Link the actionable issues addressed by each step with `--issue-refs`. Cover all actionable members of a consolidated small cluster.
 7. Set `--effort` on each step individually (trivial/small/medium/large)
 8. Set `--depends-on` when clusters touch overlapping files
 """
@@ -280,10 +285,11 @@ desloppify plan triage --stage organize --report "<summary of priorities and org
 2. **False-positive and exaggerated issues have already been auto-skipped** by observe confirmation.
    If reflect skipped additional issues (over-engineering/not-worth-it), include those skip decisions.
 3. Define the clusters exactly as they should be created.
-4. Assign every kept issue to a cluster.
+4. Assign every kept issue to a cluster, including temporarily deferred issues.
+   Record temporary deferrals and their reasons in the report.
 5. Execute ALL backlog decisions from reflect's `## Backlog Decisions` section (promote/skip/supersede).
 6. Consolidate steps: one step per file or logical change, NOT one step per issue.
-   Include issue_refs for every issue addressed by each step, including all members of a consolidated small cluster.
+   Include issue_refs for the actionable issues each step addresses. Cover all actionable members of a consolidated small cluster.
 7. Assign an effort level to each planned step (trivial/small/medium/large).
 8. Call out cross-cluster dependencies when clusters touch overlapping files.
 """
@@ -326,11 +332,11 @@ Every review issue must end up in a cluster OR be skipped.
 
 
 def _enrich_instructions(mode: PromptMode = "self_record") -> str:
-    subagent_block = """\
-**USE SUBAGENTS — one per in-scope cluster.** Each subagent MUST:
+    steps = """\
+Complete these steps for each in-scope cluster.
 
 1. Run `desloppify plan cluster show <name>` to get steps, members, and reviewer suggestions
-2. For deeper analysis, run `desloppify show <issue-id> --no-budget` to see full evidence
+2. Use `desloppify show '<full-member-id>' --no-budget` for full evidence
 3. **Read the actual source file for every step** — not just the issue description.
    The issue says what's wrong; you need to see the code to say what to DO.
 4. Write detail that includes: the file path, the specific location (line range or
@@ -344,8 +350,8 @@ desloppify plan triage --stage enrich --report "<enrichment summary>" --attestat
 ```
 """
     if mode == "output_only":
-        subagent_block = """\
-**USE SUBAGENTS — one per in-scope cluster.** Each subagent MUST:
+        steps = """\
+Complete these steps for each in-scope cluster.
 
 1. Inspect the cluster definition provided in the prompt context
 2. **Read the actual source file for every step** — not just the issue description.
@@ -383,7 +389,7 @@ strategy from old triage runs unless you find a concrete mismatch you need to ex
 
 ### How to enrich
 
-{subagent_block}
+{steps}
 
 ### Common lazy patterns to avoid
 
@@ -456,8 +462,9 @@ Use these commands aggressively:
 - `desloppify plan cluster show <name>` to inspect cluster members and steps
 - `desloppify show <issue-id-or-hash> --no-budget` to re-read the underlying finding
 - `desloppify plan cluster update <name> --description "..." --update-step N --detail "..." --effort small`
+- `desloppify plan skip <pattern> --reason "<why>"` to hold work temporarily while preserving cluster membership
 - `desloppify plan skip --permanent <pattern> --note "<why>" --attest "I have reviewed this triage skip against the code and I am not gaming the score by suppressing a real defect."`
-- `desloppify plan cluster delete <name>` if you skipped everything it contained
+- `desloppify plan cluster delete <name>` if every member was permanently skipped
 """
     tail = """\
 When done, run:
@@ -556,8 +563,8 @@ Required process:
 1. Re-read the actual code behind each queue target.
 2. Apply the rubric above, not the raw issue title.
 3. Tighten any keeper whose steps are too vague, too broad, or too complicated.
-4. Permanently skip anything that fails the value test.
-5. Delete dead clusters after skipping all their members.
+4. Choose temporary deferral or permanent skip according to the reason and the project directive.
+5. Delete a cluster only if every member was permanently skipped.
 
 Required report structure — include a Decision Ledger section:
 ```

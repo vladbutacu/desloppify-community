@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
@@ -243,6 +246,50 @@ def phase_signature(path: Path, lang: LangRuntimeContract) -> tuple[list[Issue],
 ToolResultRunner = Callable[[Path], ToolRunResult]
 
 
+def _clippy_warning_issues(entries: list[dict]) -> list[Issue]:
+    diagnostics: dict[tuple[str, int, int | None, str], str] = {}
+    ordered = sorted(
+        entries,
+        key=lambda row: (
+            row["file"], row["line"], row.get("column", 0),
+            not row.get("span_text"), row.get("span_text", ()),
+        ),
+    )
+    for entry in ordered:
+        file, line, message = entry["file"], entry["line"], entry["message"]
+        column = entry.get("column")
+        position = (file, line, column, message)
+        if position in diagnostics:
+            continue
+
+        payload = json.dumps((message, entry.get("span_text", ())))
+        diagnostics[position] = hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+    counts = Counter((file, digest) for (file, _, _, _), digest in diagnostics.items())
+    occurrences: Counter[tuple[str, str]] = Counter()
+    issues: list[Issue] = []
+    for (file, line, column, message), digest in diagnostics.items():
+        identity = (file, digest)
+        occurrences[identity] += 1
+        # A changed count makes occurrence order an unsafe match for indistinguishable warnings.
+        name = f"clippy_warning::{digest}::{counts[identity]}::{occurrences[identity]}"
+        detail = {"line": line, "diagnostic_key": name}
+        if column is not None:
+            detail["column"] = column
+        issues.append(
+            make_issue(
+                "clippy_warning",
+                file,
+                name,
+                tier=2,
+                confidence="medium",
+                summary=message,
+                detail=detail,
+            ),
+        )
+    return issues
+
+
 def _make_rust_tool_phase(label: str, runner: ToolResultRunner, detector: str, tier: int):
     def run(path: Path, lang) -> tuple[list[dict], dict[str, int]]:
         result = runner(path)
@@ -255,6 +302,9 @@ def _make_rust_tool_phase(label: str, runner: ToolResultRunner, detector: str, t
             )
         if not result.entries:
             return [], {}
+        if detector == "clippy_warning":
+            # Keep scoring capacity based on the raw tool output.
+            return _clippy_warning_issues(result.entries), {detector: len(result.entries)}
         issues = [
             make_issue(
                 detector,

@@ -60,8 +60,7 @@ class TestDetectUnusedEnums:
         })
         assert len(entries) == 0
 
-    def test_self_usage_not_counted_as_external(self, tmp_path: Path):
-        """Enum referenced in its own file doesn't count as externally imported."""
+    def test_same_module_consumer_counts_as_usage(self, tmp_path: Path):
         entries, _ = _run(tmp_path, {
             "enums.py": (
                 "from enum import StrEnum\n"
@@ -70,7 +69,30 @@ class TestDetectUnusedEnums:
                 "x = Status.ACTIVE\n"
             ),
         })
-        assert len(entries) == 1
+        assert entries == []
+
+    def test_quoted_local_annotation_counts_as_usage(self, tmp_path: Path):
+        entries, _ = _run(tmp_path, {
+            "enums.py": (
+                "from enum import StrEnum\n"
+                "class Status(StrEnum):\n"
+                '    ACTIVE = "active"\n'
+                'value: "Status | None" = None\n'
+            ),
+        })
+        assert entries == []
+
+    def test_own_method_does_not_count_as_consumer(self, tmp_path: Path):
+        entries, _ = _run(tmp_path, {
+            "enums.py": (
+                "from enum import StrEnum\n"
+                "class Status(StrEnum):\n"
+                '    ACTIVE = "active"\n'
+                '    def reset(self) -> "Status":\n'
+                "        return Status.ACTIVE\n"
+            ),
+        })
+        assert [entry["name"] for entry in entries] == ["Status"]
 
     def test_multiple_enums_reports_only_unused(self, tmp_path: Path):
         entries, _ = _run(tmp_path, {

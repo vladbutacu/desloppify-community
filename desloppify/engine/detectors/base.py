@@ -20,6 +20,7 @@ class FunctionInfo:
     body_hash: str = ""
     params: list[str] = field(default_factory=list)
     return_annotation: str | None = None
+    owner: str | None = None
 
 
 @dataclass

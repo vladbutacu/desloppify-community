@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import ast
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
+from math import ceil, nextafter
 from pathlib import Path
 
 from desloppify.base.discovery.paths import get_project_root
@@ -134,29 +135,41 @@ def _cluster_by_jaccard(
     respect_comparison_scope: bool = True,
 ) -> list[list[dict]]:
     """Greedy single-linkage clustering by Jaccard similarity threshold."""
-    clusters: list[list[dict]] = []
-    assigned = [False] * len(literals)
+    if not 0 < threshold <= 1:
+        if threshold <= 0:
+            grouped: dict[str, list[dict]] = defaultdict(list)
+            for literal in literals:
+                scope = literal.get("comparison_scope", "generic") if respect_comparison_scope else ""
+                grouped[scope].append(literal)
+            return list(grouped.values())
+        return [[literal] for literal in literals]
 
-    for index, literal in enumerate(literals):
-        if assigned[index]:
-            continue
-        cluster = [literal]
-        assigned[index] = True
-        for probe_idx in range(index + 1, len(literals)):
-            if assigned[probe_idx]:
-                continue
-            candidate = literals[probe_idx]
-            if respect_comparison_scope and candidate.get(
-                "comparison_scope", "generic"
-            ) != literal.get("comparison_scope", "generic"):
-                continue
-            if any(
-                _jaccard(member["keys"], candidate["keys"]) >= threshold
-                for member in cluster
-            ):
-                cluster.append(candidate)
-                assigned[probe_idx] = True
-        clusters.append(cluster)
+    frequencies = Counter(key for literal in literals for key in literal["keys"])
+    clusters: list[list[dict]] = []
+    postings: dict[tuple[str, str], list[frozenset[str]]] = defaultdict(list)
+    assigned: dict[tuple[str, frozenset[str]], int] = {}
+    for literal in literals:
+        scope = literal.get("comparison_scope", "generic") if respect_comparison_scope else ""
+        keys = frozenset(literal["keys"])
+        identity = scope, keys
+
+        # Above the threshold, two sets must share a key in their ordered prefixes.
+        required = ceil(nextafter(threshold * len(keys), 0.0))
+        prefix = sorted(keys, key=lambda key: (frequencies[key], key))[:len(keys) - required + 1]
+        candidates = set().union(*(postings[scope, key] for key in prefix))
+        best = min(
+            (assigned[scope, prior] for prior in candidates if _jaccard(prior, keys) >= threshold),
+            default=len(clusters),
+        )
+        if identity in assigned:
+            best = min(best, assigned[identity])
+        else:
+            for key in prefix:
+                postings[scope, key].append(keys)
+        if best == len(clusters):
+            clusters.append([])
+        clusters[best].append(literal)
+        assigned[identity] = best
 
     return clusters
 

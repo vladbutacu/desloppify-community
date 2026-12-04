@@ -12,6 +12,10 @@ from desloppify.languages._framework.issue_factories import (
     make_unused_issues,
 )
 from desloppify.languages._framework.base.types import LangRuntimeContract
+from desloppify.languages._framework.generic_parts.tool_factories import (
+    _record_tool_failure_coverage,
+)
+from desloppify.languages._framework.generic_parts.tool_runner import ToolRunResult
 from desloppify.languages.python.detectors import (
     responsibility_cohesion as cohesion_detector_mod,
 )
@@ -108,6 +112,12 @@ PY_ENTRY_PATTERNS = [
 
 def phase_unused(path: Path, lang: LangRuntimeContract) -> tuple[list[Issue], dict[str, int]]:
     entries, total_files = unused_detector_mod.detect_unused(path)
+    if total_files is None:
+        _record_tool_failure_coverage(
+            lang, detector="unused", label="Ruff or Pyflakes",
+            result=ToolRunResult([], "error", error_kind="no_usable_tool_output"),
+        )
+        return [], {}
     return make_unused_issues(entries, log), {
         "unused": adjust_potential(lang.zone_map, total_files),
     }
@@ -202,7 +212,7 @@ def phase_uncalled_functions(
 def phase_unused_enums(
     path: Path, lang: LangRuntimeContract
 ) -> tuple[list[Issue], dict[str, int]]:
-    """Detect enum classes with zero external imports."""
+    """Detect enum classes without consumers."""
     entries, total = unused_enums_mod.detect_unused_enums(path)
     entries = filter_entries(lang.zone_map, entries, "unused_enums")
 
@@ -217,7 +227,7 @@ def phase_unused_enums(
                 confidence="high",
                 summary=(
                     f"Unused enum: {entry['name']} "
-                    f"({entry['member_count']} members) — never imported externally"
+                    f"({entry['member_count']} members) with no detected consumers"
                 ),
                 detail={
                     "line": entry["line"],
@@ -227,7 +237,7 @@ def phase_unused_enums(
         )
 
     if results:
-        log(f"         unused enums: {len(results)} enum classes with zero imports")
+        log(f"         unused enums: {len(results)} enum classes without consumers")
     return results, {"unused_enums": adjust_potential(lang.zone_map, total)}
 
 __all__ = [

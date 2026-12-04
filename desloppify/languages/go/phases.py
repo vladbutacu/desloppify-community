@@ -11,6 +11,7 @@ from desloppify.base.output.terminal import log
 from desloppify.engine.detectors.base import ComplexitySignal
 from desloppify.languages._framework.base.shared_phases import run_structural_phase
 from desloppify.languages._framework.base.types import LangRuntimeContract
+from desloppify.languages.go.extractors import find_go_files
 from desloppify.state_io import Issue
 
 GO_COMPLEXITY_SIGNALS = [
@@ -59,6 +60,10 @@ GO_COMPLEXITY_SIGNALS = [
 ]
 
 
+def _find_go_production_files(path: Path) -> list[str]:
+    return [filepath for filepath in find_go_files(path) if not filepath.endswith("_test.go")]
+
+
 def phase_structural(path: Path, lang: LangRuntimeContract) -> tuple[list[Issue], dict[str, int]]:
     """Run structural detectors (large/complexity/flat directories)."""
     return run_structural_phase(
@@ -66,4 +71,5 @@ def phase_structural(path: Path, lang: LangRuntimeContract) -> tuple[list[Issue]
         lang,
         complexity_signals=GO_COMPLEXITY_SIGNALS,
         log_fn=log,
+        flat_dir_file_finder=_find_go_production_files,
     )

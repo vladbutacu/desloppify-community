@@ -111,7 +111,7 @@ def _add_cluster_subparser(plan_sub) -> None:
         nargs="+",
         default=None,
         metavar="CLUSTER",
-        help="Cluster(s) this cluster depends on",
+        help="Add one or more cluster dependencies",
     )
     dependency_options.add_argument(
         "--clear-depends-on",

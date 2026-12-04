@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from desloppify.base.discovery.file_paths import matches_exclusion
+from desloppify.engine._state.clippy_identity import reuse_legacy_clippy_ids
 from desloppify.engine._state.filtering import (
     issue_suppression_fingerprint,
     matched_ignore_pattern,
@@ -314,6 +315,7 @@ def upsert_issues(
     new_count = reopened_count = ignored_count = 0
     by_detector: dict[str, int] = {}
     changed_detectors: set[str] = set()
+    reuse_legacy_clippy_ids(existing, current_issues)
     effective_ignore_metadata = _suppression_metadata_from_state(
         existing,
         ignore_metadata,
@@ -381,6 +383,14 @@ def upsert_issues(
         previous["suppressed_at"] = None
         previous["suppression_pattern"] = None
 
+        # Apply the durable plan disposition before this scan snapshots scores.
+        if (
+            issue_id in canonical_false_positive_ids
+            and previous["status"] in {"open", "false_positive"}
+        ):
+            previous["status"] = "false_positive"
+            continue
+
         # A reappearing accepted finding ends its corroborated absence even
         # when both scans share the same timestamp second.
         if previous["status"] == "wontfix":
@@ -410,13 +420,7 @@ def upsert_issues(
                 ),
             )
             reopened_count += 1
-            # Keep raw reopen semantics, while excluding only a same-ID
-            # false positive that canonical plan policy will restore.
-            if (
-                previous_status != "false_positive"
-                or issue_id not in canonical_false_positive_ids
-            ):
-                changed_detectors.add(detector)
+            changed_detectors.add(detector)
 
     return current_ids, new_count, reopened_count, by_detector, ignored_count, changed_detectors
 

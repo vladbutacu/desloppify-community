@@ -14,9 +14,9 @@ def _add_batch_execution_options(p_review: argparse.ArgumentParser) -> None:
     )
     g_batch.add_argument(
         "--runner",
-        choices=["codex", "opencode", "rovodev"],
+        choices=["codex", "opencode", "rovodev", "claude"],
         default="codex",
-        help="Subagent runner backend (default: codex)",
+        help="Subagent runner backend (default: codex). Claude uses the manual batch workflow.",
     )
     g_batch.add_argument(
         "--parallel", action="store_true", help="Run selected batches in parallel"

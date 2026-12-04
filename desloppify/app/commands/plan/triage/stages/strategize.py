@@ -7,6 +7,7 @@ import json
 import logging
 
 from desloppify.base.output.terminal import colorize
+from desloppify.engine._plan.constants import normalize_queue_workflow_and_triage_prefix
 from desloppify.engine._plan.triage.strategist_data import collect_strategist_input
 from desloppify.engine._state.progression import append_progression_event, load_progression
 from desloppify.engine._state.schema import utc_now
@@ -140,54 +141,55 @@ def _create_strategic_work_items(
     plan: dict,
     strategic_issues: list[dict],
 ) -> None:
-    """Create work items in state and insert IDs at front of queue_order.
+    """Refresh open strategy items and queue new work.
 
-    A strategist can reuse an identifier from an older cycle.  Existing skips,
-    especially protected false-positive and permanent skips, are deliberate
-    plan intent and must not be silently revived by a generated report.  The
-    new assessment remains available in the strategist briefing, while the
-    skipped ID stays out of the execution queue.
+    Repeated recommendations for closed or skipped items stay in the briefing.
     """
     work_items = state.setdefault("work_items", {})
-    if not work_items:
-        issues = state.get("issues")
-        if isinstance(issues, dict):
-            work_items = issues
-        else:
-            state["work_items"] = work_items
+    if not work_items and isinstance(legacy_items := state.get("issues"), dict):
+        work_items = state["work_items"] = legacy_items
 
     queue_order = plan.setdefault("queue_order", [])
     skipped = plan.setdefault("skipped", {})
+    queued_ids = set(queue_order)
     new_ids: list[str] = []
 
     for entry in strategic_issues:
         issue_id = f"strategy::{entry['identifier']}"
         if issue_id in skipped:
             continue
-        work_items[issue_id] = {
-            "status": "open",
-            "detector": "strategy",
-            "tier": _PRIORITY_TO_TIER.get(entry["priority"], 3),
-            "priority": entry["priority"],
-            "summary": entry["summary"],
-            "recommendation": entry["recommendation"],
-            "dimensions_affected": entry["dimensions_affected"],
-            "detail": {
+        item = work_items.get(issue_id)
+        if item is None:
+            item = work_items[issue_id] = {
+                "status": "open",
+                "detector": "strategy",
+                "created_at": utc_now(),
+            }
+        elif item.get("status", "open") != "open":
+            continue
+
+        detail = item.get("detail")
+        item.update(
+            tier=_PRIORITY_TO_TIER.get(entry["priority"], 3),
+            priority=entry["priority"],
+            summary=entry["summary"],
+            recommendation=entry["recommendation"],
+            dimensions_affected=entry["dimensions_affected"],
+            detail={
+                **(detail if isinstance(detail, dict) else {}),
                 "dimension": entry["dimensions_affected"][0] if entry["dimensions_affected"] else "unknown",
                 "recommendation": entry["recommendation"],
                 "source": "strategist",
             },
-            "created_at": utc_now(),
-        }
-        if issue_id not in queue_order:
+        )
+        if issue_id not in queued_ids:
             new_ids.append(issue_id)
+            queued_ids.add(issue_id)
 
     # Insert strategy IDs at the front of queue, before other non-synthetic items
     # but after workflow/triage synthetics
     if new_ids:
-        non_strategy = [fid for fid in queue_order if not fid.startswith("strategy::")]
-        queue_order[:] = new_ids + non_strategy
-        from desloppify.engine._plan.constants import normalize_queue_workflow_and_triage_prefix
+        queue_order[:0] = new_ids
         normalize_queue_workflow_and_triage_prefix(queue_order)
 
 
@@ -198,6 +200,7 @@ def cmd_stage_strategize(
 ) -> None:
     """Record the STRATEGIZE stage: big-picture cross-cycle analysis."""
     report: str | None = getattr(args, "report", None)
+    attestation: str | None = getattr(args, "attestation", None)
 
     resolved_services = services or default_triage_services()
     runtime = resolved_services.command_runtime(args)
@@ -209,6 +212,7 @@ def cmd_stage_strategize(
             plan,
             services=resolved_services,
             state=state,
+            attestation=attestation,
             start_message="  Planning mode auto-started (7 stages queued).",
             deps=TriageLifecycleDeps(
                 has_triage_in_queue=has_triage_in_queue,
@@ -306,7 +310,7 @@ def cmd_stage_strategize(
     if cleared:
         print_cascade_clear_feedback(cleared, stages)
     if strategic_issues:
-        print(colorize(f"  Strategic issues created: {len(strategic_issues)}", "green"))
+        print(colorize(f"  Strategic recommendations recorded: {len(strategic_issues)}", "green"))
         for si in strategic_issues:
             print(colorize(f"    strategy::{si['identifier']} [{si['priority']}] — {si['summary']}", "dim"))
     if strategist_input.rework_loops and not anti_patterns:

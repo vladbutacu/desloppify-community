@@ -85,6 +85,14 @@ def detect_empty_catches(
 
 def _is_empty_handler(catch_node) -> bool:
     """Check if a catch/except handler has an empty body."""
+    if catch_node.type == "rescue":
+        if not catch_node.is_named:
+            return False
+        body = catch_node.child_by_field_name("body")
+        return body is None or all(
+            child.type in _IGNORABLE_NODE_TYPES for child in body.named_children
+        )
+
     # Find the block/body child.
     body = None
     for child in catch_node.children:

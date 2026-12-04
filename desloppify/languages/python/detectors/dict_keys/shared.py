@@ -18,6 +18,7 @@ class TrackedDict:
     has_dynamic_key: bool = False
     has_star_unpack: bool = False
     keyset_is_open: bool = False
+    possible_mutation_at: int | None = None
     writes: dict[str, list[int]] = field(default_factory=lambda: defaultdict(list))
     reads: dict[str, list[int]] = field(default_factory=lambda: defaultdict(list))
     bulk_read: bool = False

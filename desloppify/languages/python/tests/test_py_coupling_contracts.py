@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from desloppify.languages.python.detectors.coupling_contracts import (
     detect_implicit_mixin_contracts,
 )
@@ -63,4 +65,47 @@ def test_ignores_protocol_backed_contract(tmp_path):
     )
     entries, _ = detect_implicit_mixin_contracts(tmp_path)
     assert entries == []
+
+
+@pytest.mark.parametrize("guard", ["TYPE_CHECKING", "typing.TYPE_CHECKING"])
+def test_type_checking_annotations_declare_contract_members(tmp_path, guard):
+    _write(tmp_path, "mixins.py", (
+        "import typing\n"
+        "from typing import TYPE_CHECKING\n"
+        "class DeclaredMixin:\n"
+        f"    if {guard}:\n"
+        "        cache: object\n"
+        "        def lookup(self) -> object: ...\n"
+        "        def pretend(self):\n"
+        "            self.ghost = None\n"
+        "    if runtime_flag:\n"
+        "        runtime_option: object\n"
+        "    class Nested:\n"
+        "        unrelated: object\n"
+        "    def run(self):\n"
+        "        return self.cache, self.lookup(), self.runtime_option, self.unrelated, self.ghost\n"
+    ))
+    entries, _ = detect_implicit_mixin_contracts(tmp_path, min_required_attrs=1)
+    assert entries[0]["required_attrs"] == ["ghost", "runtime_option", "unrelated"]
+
+
+def test_known_inherited_methods_do_not_count_as_host_dependencies(tmp_path):
+    _write(tmp_path, "project/base.py", (
+        "class Parent:\n"
+        "    def fetch(self): return 1\n"
+        "    async def normalize(self): return 2\n"
+    ))
+    _write(tmp_path, "project/mixins.py", (
+        "from .base import Parent as ImportedParent\n"
+        "from unidentified import ExternalRoot\n"
+        "class LocalBase(ImportedParent):\n"
+        "    def make_client(self): return 3\n"
+        "class ChildMixin(LocalBase, ExternalRoot):\n"
+        "    def run(self):\n"
+        "        return self.fetch(), self.normalize(), self.make_client(), self.undeclared\n"
+    ))
+    entries, _ = detect_implicit_mixin_contracts(tmp_path, min_required_attrs=1)
+    assert [(entry["class"], entry["required_attrs"]) for entry in entries] == [
+        ("ChildMixin", ["undeclared"]),
+    ]
 

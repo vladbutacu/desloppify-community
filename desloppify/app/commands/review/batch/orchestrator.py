@@ -67,6 +67,7 @@ from .core_merge_support import assessment_weight  # noqa: F401 — re-exported
 from .core_models import BatchResultPayload
 from .scope import (
     normalize_dimension_list,
+    require_subprocess_runner,
     scored_dimensions_for_lang,
 )
 from .core_normalize import normalize_batch_result
@@ -91,6 +92,7 @@ def _select_batch_runner(runner: str):
     the time the dispatch helper is reached during normal flows.
     """
     normalized = (runner or "").strip().lower()
+    require_subprocess_runner(normalized)
     if normalized == "opencode":
         return run_opencode_batch
     if normalized == "rovodev":

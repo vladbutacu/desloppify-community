@@ -65,7 +65,7 @@ def test_expand_namespace_matches_handles_parent_child_namespaces() -> None:
         "Demo.App.Feature": {"Demo/App/Feature/F.cs"},
     }
     matches = metadata_mod.expand_namespace_matches("Demo.App", namespace_to_files)
-    assert matches == {"Demo/Root.cs", "Demo/App/Program.cs", "Demo/App/Feature/F.cs"}
+    assert matches == {"Demo/App/Program.cs"}
 
 
 def test_render_graph_helpers_cover_json_and_text_paths(monkeypatch, tmp_path) -> None:

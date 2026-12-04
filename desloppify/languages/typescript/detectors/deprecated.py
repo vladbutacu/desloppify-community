@@ -10,11 +10,12 @@ from typing import Any
 
 from desloppify.base.discovery.file_paths import rel, resolve_path
 from desloppify.base.discovery.source import find_ts_and_tsx_files
-from desloppify.base.output.terminal import colorize, print_table
 from desloppify.base.output.fallbacks import log_best_effort_failure
+from desloppify.base.output.terminal import colorize, print_table
 from desloppify.base.search.grep import grep_count_files, grep_files
 from desloppify.base.signal_patterns import DEPRECATION_MARKER_RE
 from desloppify.languages.typescript.detectors.contracts import DetectorResult
+from desloppify.languages.typescript.syntax.scanner import scan_code
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +33,11 @@ _DEPRECATED_TAG_RE = re.compile(r"@deprecated", re.IGNORECASE)
 def detect_deprecated_result(path: Path) -> DetectorResult[dict[str, Any]]:
     """Find deprecated symbols with explicit population semantics."""
     ts_files = find_ts_and_tsx_files(path)
-    hits = grep_files(DEPRECATION_MARKER_RE.pattern, ts_files, flags=re.IGNORECASE)
+    hits = [
+        hit
+        for hit in grep_files(DEPRECATION_MARKER_RE.pattern, ts_files, flags=re.IGNORECASE)
+        if _DEPRECATED_TAG_RE.search(hit[2])
+    ]
 
     entries = []
     seen_symbols = set()  # Deduplicate by file+symbol
@@ -85,16 +90,21 @@ def _extract_deprecated_symbol(
         lines = p.read_text().splitlines()
         content_stripped = content.strip()
 
-        if "/**" in content_stripped and "*/" in content_stripped:
+        if (
+            _is_javadoc_tag(lines, lineno)
+            and "/**" in content_stripped
+            and "*/" in content_stripped
+        ):
             inline_jsdoc = content_stripped.split("*/", 1)[1].strip()
             if inline_jsdoc:
                 inline_match = _match_inline_deprecated_target(inline_jsdoc)
                 if inline_match is not None:
                     return inline_match
 
-        scanned_line = _scan_following_declaration_line(lines, lineno)
-        if scanned_line is not None:
-            return scanned_line
+        if _is_javadoc_tag(lines, lineno):
+            scanned_line = _scan_following_declaration_line(lines, lineno)
+            if scanned_line is not None:
+                return scanned_line
 
         inline_comment_symbol = _match_inline_comment_property(content_stripped)
         if inline_comment_symbol is not None:
@@ -105,6 +115,27 @@ def _extract_deprecated_symbol(
             logger, f"read deprecated source context {filepath}", exc
         )
     return None, "unknown"
+
+
+def _is_javadoc_tag(lines: list[str], lineno: int) -> bool:
+    """Return whether the marker is inside a JSDoc block comment."""
+    if not 0 < lineno <= len(lines):
+        return False
+    line = lines[lineno - 1]
+    tag = _DEPRECATED_TAG_RE.search(line)
+    if tag is None or _is_in_string(line, tag.start()):
+        return False
+    if _contains_outside_strings(line[: tag.start()], "/**"):
+        return True
+    if not line.lstrip().startswith("*"):
+        return False
+
+    for previous in reversed(lines[: lineno - 1]):
+        if _contains_outside_strings(previous, "*/"):
+            return False
+        if _contains_outside_strings(previous, "/**"):
+            return True
+    return False
 
 
 def _match_inline_deprecated_target(line: str) -> tuple[str, str] | None:
@@ -139,16 +170,30 @@ def _scan_following_declaration_line(
 
 
 def _match_inline_comment_property(content: str) -> str | None:
-    if "//" not in content and "*" not in content:
+    if "//" not in content:
         return None
     tag_match = _DEPRECATED_TAG_RE.search(content)
-    if tag_match is None:
+    if tag_match is None or _is_in_string(content, tag_match.start()):
         return None
-    line_before = content[: tag_match.start()].strip().rstrip("/*").rstrip("*").strip()
-    property_match = _PROPERTY_LINE_RE.search(line_before)
+    comment_start = content.find("//")
+    property_match = _PROPERTY_LINE_RE.match(content[:comment_start].strip())
     if property_match:
         return property_match.group(1)
     return None
+
+
+def _is_in_string(source: str, position: int) -> bool:
+    return any(index == position and in_string for index, _, in_string in scan_code(source))
+
+
+def _contains_outside_strings(source: str, token: str) -> bool:
+    string_positions = {
+        index for index, _, in_string in scan_code(source) if in_string
+    }
+    return any(
+        source.startswith(token, index) and index not in string_positions
+        for index in range(len(source))
+    )
 
 
 def _resolve_source_file(filepath: str, *, scan_root: Path | None) -> Path:

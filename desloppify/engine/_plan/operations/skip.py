@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from desloppify.engine._plan.operations.cluster import reactivate_cluster_for_members
 from desloppify.engine._plan.operations.lifecycle import clear_focus_if_cluster_empty
 from desloppify.engine._plan.operations.queue import _remove_id_from_lists
 from desloppify.engine._plan.promoted_ids import prune_promoted_ids
@@ -123,7 +124,7 @@ def unskip_items(
     ``include_protected=True``).
     """
     ensure_plan_defaults(plan)
-    count = 0
+    unskipped_ids: set[str] = set()
     need_reopen: list[str] = []
     protected_kept: list[str] = []
     skipped: dict[str, SkipEntry] = plan["skipped"]
@@ -139,8 +140,11 @@ def unskip_items(
             need_reopen.append(fid)
         if fid not in plan["queue_order"]:
             plan["queue_order"].append(fid)
-        count += 1
-    return count, need_reopen, protected_kept
+        unskipped_ids.add(fid)
+    if unskipped_ids:
+        for cluster in plan["clusters"].values():
+            reactivate_cluster_for_members(cluster, unskipped_ids)
+    return len(unskipped_ids), need_reopen, protected_kept
 
 
 def resurface_stale_skips(

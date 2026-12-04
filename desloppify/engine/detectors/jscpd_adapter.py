@@ -203,6 +203,11 @@ def _resolve_jscpd_command() -> list[str] | None:
     return None
 
 
+def _uses_npx_fallback(cmd_prefix: list[str]) -> bool:
+    executable = cmd_prefix[0].replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return executable in {"npx", "npx.cmd"}
+
+
 def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
     """Best-effort termination for jscpd and descendants on timeout."""
     try:
@@ -216,12 +221,15 @@ def _terminate_process_tree(proc: subprocess.Popen[str]) -> None:
         return
 
 
-def _run_jscpd_command(cmd: list[str], *, timeout: int) -> subprocess.CompletedProcess[str]:
+def _run_jscpd_command(
+    cmd: list[str], *, timeout: int, cwd: str | None = None
+) -> subprocess.CompletedProcess[str]:
     proc = subprocess.Popen(  # nosec B603
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        cwd=cwd,
         start_new_session=True,
     )
     try:
@@ -258,7 +266,7 @@ def detect_with_jscpd(path: Path) -> list[dict] | None:
             _run_jscpd_command(
                 [
                     *cmd_prefix,
-                    str(path),
+                    str(path.resolve()),
                     "--reporters",
                     "json",
                     "--output",
@@ -275,6 +283,7 @@ def detect_with_jscpd(path: Path) -> list[dict] | None:
                     "--silent",
                 ],
                 timeout=timeout_seconds,
+                cwd=tmpdir if _uses_npx_fallback(cmd_prefix) else None,
             )
         except FileNotFoundError:
             warn_best_effort(

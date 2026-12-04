@@ -31,6 +31,7 @@ class PipelineRunContext:
     run_log_path: Path
     cli_command: str
     append_run_log: Callable[[str], None]
+    triage_directive: str = ""
 
 
 @dataclass(frozen=True)
@@ -53,6 +54,7 @@ class StageRunContext:
     dry_run: bool
     append_run_log: Callable[[str], None]
     state: Any = None
+    triage_directive: str = ""
 
 
 def load_prior_reports_from_plan(plan: Mapping[str, Any], stages: list[str]) -> dict[str, str]:

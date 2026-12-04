@@ -26,7 +26,7 @@ from .orchestrator_codex_observe import run_observe
 from .orchestrator_codex_pipeline_context import StageRunContext
 from .orchestrator_codex_sense import run_sense_check
 from .stage_prompts import build_stage_prompt
-from .stage_prompts_instruction_shared import PromptMode
+from .stage_prompts_instruction_shared import PromptMode, with_triage_directive
 
 
 def read_stage_output(output_file: Path) -> str:
@@ -42,7 +42,7 @@ class StageHandler:
     """Per-stage execution/record hooks for the codex triage pipeline."""
 
     run_parallel: Callable[[StageRunContext], TriageStageRunResult] | None = None
-    record_report: Callable[[str, argparse.Namespace, TriageServices], None] | None = None
+    record_report: Callable[[str, argparse.Namespace, TriageServices], bool | None] | None = None
     prompt_mode: PromptMode = "output_only"
 
 
@@ -80,7 +80,7 @@ def _record_reflect_report(
     report: str,
     args: argparse.Namespace,
     services: TriageServices,
-) -> None:
+) -> bool:
     from ..stages.commands import cmd_stage_reflect
 
     record_args = argparse.Namespace(
@@ -88,7 +88,7 @@ def _record_reflect_report(
         report=report,
         state=getattr(args, "state", None),
     )
-    cmd_stage_reflect(record_args, services=services)
+    return cmd_stage_reflect(record_args, services=services)
 
 
 def _record_sense_check_report(
@@ -122,6 +122,7 @@ DEFAULT_STAGE_HANDLERS: dict[str, StageHandler] = {
             timeout_seconds=context.timeout_seconds,
             dry_run=context.dry_run,
             append_run_log=context.append_run_log,
+            triage_directive=context.triage_directive,
             strategist_briefing=(
                 context.plan.get("epic_triage_meta", {}).get("strategist_briefing", {})
                 if isinstance(context.plan.get("epic_triage_meta", {}), dict)
@@ -153,6 +154,7 @@ DEFAULT_STAGE_HANDLERS: dict[str, StageHandler] = {
             reload_plan=context.services.load_plan,
             append_run_log=context.append_run_log,
             state=context.state,
+            triage_directive=context.triage_directive,
         ),
         record_report=_record_sense_check_report,
     ),
@@ -320,7 +322,7 @@ def build_reflect_repair_prompt(
             '- Use one ledger line per issue token: `- <token> -> cluster "name"` or `- <token> -> skip "reason"`.',
             "- Mention every required token exactly once in that ledger.",
             "- Do not mention those tokens anywhere else in the report.",
-            "- Preserve the same strategy unless fixing the missing/duplicate tokens forces a small adjustment.",
+            "- Retain earlier strategy choices that satisfy the project directive and the coverage ledger.",
             "- Output only the corrected reflect report.",
             "## Previous Reflect Report",
             original_report,
@@ -342,6 +344,7 @@ def repair_reflect_report_if_needed(
     append_run_log: Callable[[str], None],
     dependencies: StageExecutionDependencies,
     stages_data: Mapping[str, Any] | None = None,
+    triage_directive: str = "",
 ) -> tuple[str | None, str | None]:
     """Retry reflect once with a targeted repair prompt when accounting is invalid."""
     _cited, missing_ids, duplicate_ids = dependencies.analyze_reflect_issue_accounting(
@@ -370,6 +373,7 @@ def repair_reflect_report_if_needed(
         build_stage_prompt_fn=dependencies.build_stage_prompt,
         stages_data=stages_data,
     )
+    repair_prompt = with_triage_directive(repair_prompt, triage_directive)
     repair_prompt_file = prompts_dir / "reflect.repair.md"
     repair_output_file = output_dir / "reflect.repair.raw.txt"
     repair_log_file = logs_dir / "reflect.repair.log"
@@ -508,6 +512,7 @@ def _build_subprocess_prompt(
         dict(context.prior_reports),
         **build_kwargs,
     )
+    prompt = with_triage_directive(prompt, context.triage_directive)
     prompt_file = context.prompts_dir / f"{stage}.md"
     safe_write_text(prompt_file, prompt)
     return prompt, stages_data
@@ -629,6 +634,7 @@ def _record_stage_report_if_needed(
             append_run_log=context.append_run_log,
             dependencies=dependencies,
             stages_data=stages_data,
+            triage_directive=context.triage_directive,
         )
         if repair_error:
             return _failure_result(
@@ -646,7 +652,19 @@ def _record_stage_report_if_needed(
                 append_run_log=context.append_run_log,
             )
 
-    handler.record_report(report, context.args, context.services)
+    record_result = handler.record_report(report, context.args, context.services)
+    if record_result is False:
+        return _failure_result(
+            stage=stage,
+            elapsed=elapsed,
+            error="reflect_report_rejected",
+            append_run_log=context.append_run_log,
+            log_event="stage-record-rejected",
+            printed_message=(
+                f"  Stage {stage}: report was rejected by record-time validation. "
+                "See the validation output above."
+            ),
+        )
     plan_after_record = context.services.load_plan()
     if not stage_report_recorded(plan_after_record, stage):
         return _failure_result(

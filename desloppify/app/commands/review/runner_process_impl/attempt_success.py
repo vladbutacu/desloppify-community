@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -128,11 +129,15 @@ def _recover_output_from_fallback_text(
     validate: DefValidateFn,
     log_sections: list[str],
 ) -> bool:
-    if valid or deps.validate_output_fn is None:
+    if valid:
         return valid
     fallback_text = (result.stdout_text or "").strip() or (result.stderr_text or "").strip()
     if not fallback_text:
         return False
+    if deps.validate_output_fn is None:
+        fallback_text = _extract_json_object_text(fallback_text) or ""
+        if not fallback_text:
+            return False
     try:
         deps.safe_write_text_fn(output_file, fallback_text)
     except (OSError, RuntimeError, ValueError, TypeError) as exc:
@@ -148,6 +153,26 @@ def _recover_output_from_fallback_text(
         "Runner output recovered from stdout/stderr fallback text."
     )
     return True
+
+
+def _extract_json_object_text(text: str) -> str | None:
+    """Extract the last complete JSON object, ignoring a trailing text footer."""
+    decoder = json.JSONDecoder()
+    candidate: str | None = None
+    offset = 0
+    while offset < len(text):
+        start = text.find("{", offset)
+        if start < 0:
+            break
+        try:
+            payload, length = decoder.raw_decode(text[start:])
+        except json.JSONDecodeError:
+            offset = start + 1
+            continue
+        if isinstance(payload, dict):
+            candidate = text[start : start + length]
+        offset = start + length
+    return candidate
 
 
 __all__ = ["handle_successful_attempt_core"]

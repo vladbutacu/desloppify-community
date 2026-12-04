@@ -68,6 +68,14 @@ def test_sense_check_prompt_includes_shared_execution_constraints() -> None:
     assert "Net line count must decrease or stay flat" in prompt
 
 
+def test_enrich_instructions_assign_work_directly_to_the_stage_runner() -> None:
+    for mode in ("self_record", "output_only"):
+        prompt = prompts_instructions_mod._enrich_instructions(mode)
+        assert "Complete these steps for each in-scope cluster." in prompt
+        assert "SUBAGENTS" not in prompt
+        assert "Read the actual source file for every step" in prompt
+
+
 def test_observe_and_sense_prompt_builders_include_expected_context(tmp_path) -> None:
     observe = prompts_observe_mod.build_observe_batch_prompt(
         batch_index=1,

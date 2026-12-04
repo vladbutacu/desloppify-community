@@ -159,16 +159,17 @@ def _build_prod_by_module(
             if prod_file.startswith(root_str)
             else prod_file
         )
-        # Strip src/ prefix so src-layout projects map correctly
-        # (e.g. 'src/argos_toolkit/foo.py' -> 'argos_toolkit.foo')
-        if rel_path.startswith("src/") or rel_path.startswith("src\\"):
-            rel_path = rel_path[4:]
-        module_name = rel_path.replace("/", ".").replace("\\", ".")
-        if "." in module_name:
-            module_name = module_name.rsplit(".", 1)[0]
-        assign_alias(module_name, prod_file)
-        if module_name.endswith(".__init__"):
-            assign_alias(module_name[: -len(".__init__")], prod_file)
+        path_parts = rel_path.replace("\\", "/").split("/")
+        module_name = ".".join(path_parts).rsplit(".", 1)[0]
+        aliases = {module_name}
+        if "src" in path_parts[:-1]:
+            src_index = path_parts.index("src")
+            if src_index == 0 or path_parts[-1].endswith((".py", ".pyi")):
+                aliases.add(".".join(path_parts[src_index + 1:]).rsplit(".", 1)[0])
+        for alias in aliases:
+            assign_alias(alias, prod_file)
+            if alias.endswith(".__init__"):
+                assign_alias(alias[: -len(".__init__")], prod_file)
         parts = module_name.split(".")
         if parts:
             assign_alias(parts[-1], prod_file)

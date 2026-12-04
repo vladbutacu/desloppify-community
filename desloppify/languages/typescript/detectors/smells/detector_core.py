@@ -29,7 +29,7 @@ _HANDLED_RE = re.compile(
     r"\b(?:throw|return)\b|toast\(|normalizeAndPresentError\(|presentError\(|rethrow"
 )
 
-_FUNC_RE = re.compile(r"\bfunction\s*[\w(]")
+_FUNC_RE = re.compile(r"\bfunction(?:\s+[A-Za-z_$][\w$]*)?\s*\(")
 _ARROW_RE = re.compile(r"=>\s*\{")
 
 _TS_BRANCH_PATTERNS = (
@@ -151,13 +151,15 @@ def _extract_function_body(
     lines: list[str], start_line: int, *, max_scan: int = 2000,
 ) -> str | None:
     """Extract the inner body text of a function starting at start_line."""
-    brace_line = _find_opening_brace_line(lines, start_line, window=5)
-    if brace_line is None:
+    body_brace = _find_signature_aware_brace(lines, start_line)
+    if body_brace is None:
         return None
-    end_line = _track_brace_body(lines, brace_line, max_scan=max_scan)
+    brace_line, brace_col = body_brace
+    body_lines = [lines[brace_line][brace_col:], *lines[brace_line + 1 :]]
+    end_line = _track_brace_body(body_lines, 0, max_scan=max_scan)
     if end_line is None:
         return None
-    body_text = "\n".join(lines[brace_line : end_line + 1])
+    body_text = "\n".join(body_lines[: end_line + 1])
     first_brace = body_text.find("{")
     last_brace = body_text.rfind("}")
     if first_brace == -1 or last_brace == -1 or first_brace >= last_brace:
@@ -173,11 +175,93 @@ def _count_pattern_in_body(body: str, pattern: re.Pattern[str]) -> int:
 def _compute_ts_cyclomatic_complexity(body: str) -> int:
     """Compute cyclomatic complexity for a TypeScript function body string."""
     stripped = _strip_ts_comments(body)
+    stripped = _mask_regex_literals(_mask_nested_function_bodies(stripped))
     complexity = 1
     for pattern in _TS_BRANCH_PATTERNS:
         complexity += len(pattern.findall(stripped))
     complexity += len(_OPERATOR_BRANCH_RE.findall(stripped))
     return complexity
+
+
+def _mask_nested_function_bodies(body: str) -> str:
+    """Blank nested block-bodied functions so their branches belong to them."""
+    projected = _code_text(body)
+    masked = list(projected)
+    nested_heads = re.compile(
+        r"=>\s*\{"
+        r"|\bfunction(?:\s+[A-Za-z_$][\w$]*)?\s*\([^)]*\)\s*\{"
+    )
+    for match in nested_heads.finditer(projected):
+        opening = match.end() - 1
+        depth = 0
+        closing = None
+        for index in range(opening, len(projected)):
+            if projected[index] == "{":
+                depth += 1
+            elif projected[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    closing = index
+                    break
+        if closing is None:
+            continue
+        for index in range(opening, closing + 1):
+            if masked[index] != "\n":
+                masked[index] = " "
+    return "".join(masked)
+
+
+def _mask_regex_literals(text: str) -> str:
+    """Blank regex literal contents before counting conditional operators."""
+    projected = _code_text(text)
+    masked = list(projected)
+    index = 0
+    while index < len(projected):
+        if projected[index] != "/":
+            index += 1
+            continue
+        previous = projected[:index].rstrip()
+        previous_word = re.search(r"([A-Za-z_$][\w$]*)$", previous)
+        starts_expression = (
+            not previous
+            or previous[-1] in "=(:,[!&|?{};"
+            or previous.endswith("=>")
+            or bool(previous_word and previous_word.group(1) in {"return", "case", "throw", "yield"})
+        )
+        if not starts_expression:
+            index += 1
+            continue
+        cursor = index + 1
+        in_class = False
+        escaped = False
+        while cursor < len(projected):
+            char = projected[cursor]
+            if char == "\n":
+                break
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == "[":
+                in_class = True
+            elif char == "]":
+                in_class = False
+            elif char == "/" and not in_class:
+                cursor += 1
+                while cursor < len(projected) and projected[cursor].isalpha():
+                    cursor += 1
+                for offset in range(index, cursor):
+                    if masked[offset] != "\n":
+                        masked[offset] = " "
+                index = cursor
+                break
+            cursor += 1
+        else:
+            index += 1
+            continue
+        if cursor >= len(projected) or projected[cursor - 1] != "/":
+            index += 1
+    return "".join(masked)
 
 
 __all__ = [
@@ -207,4 +291,6 @@ __all__ = [
     "_extract_function_body",
     "_find_function_start",
     "_find_opening_brace_line",
+    "_mask_nested_function_bodies",
+    "_mask_regex_literals",
 ]

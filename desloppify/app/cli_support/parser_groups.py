@@ -208,6 +208,11 @@ examples:
         dest="no_budget",
         help="Bypass per-detector noise budget (show all matching issues)",
     )
+    p_show.add_argument(
+        "--findings-only",
+        action="store_true",
+        help="Show matching findings without score or plan guidance",
+    )
 
 
 def _add_next_parser(sub) -> None:
@@ -335,8 +340,8 @@ def _add_suppress_parser(sub) -> None:
     p_suppress.add_argument(
         "pattern",
         help=(
-            "File path, glob, or detector::prefix. Use detector::*::rule to keep "
-            "a suppression across file moves."
+            "File path, glob, or detector::prefix. Use detector::*::rule::* for "
+            "line-numbered rules to keep a suppression across file moves."
         ),
     )
     p_suppress.add_argument(

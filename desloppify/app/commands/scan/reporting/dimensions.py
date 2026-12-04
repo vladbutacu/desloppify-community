@@ -18,6 +18,7 @@ from desloppify.base.config import DEFAULT_TARGET_STRICT_SCORE
 from desloppify.base import registry as registry_mod
 from desloppify.base.output.terminal import colorize
 from desloppify.engine.planning.scorecard_projection import (
+    all_subjective_entries,
     dimension_cli_key,
     scorecard_dimension_cli_keys,
     scorecard_dimension_rows,
@@ -225,6 +226,7 @@ __all__ = [
     "dimension_cli_key",
     "flatten_cli_keys",
     "scorecard_dimension_entries",
+    "all_subjective_entries",
     "subjective_entries_for_dimension_keys",
     "subjective_integrity_followup",
     "subjective_integrity_notice_lines",

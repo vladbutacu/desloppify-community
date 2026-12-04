@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Literal
 
 _STAGES = ("strategize", "observe", "reflect", "organize", "enrich", "sense-check")
@@ -166,10 +167,13 @@ _CLI_REFERENCE_TEMPLATE = """\
 
 ### Skip/dismiss
 ```
+{cli_command} plan skip <pattern> --reason "<reason for temporary deferral>"
 {cli_command} plan skip --permanent <pattern> --note "<reason>" --attest "I have reviewed this triage skip against the code and I am not gaming the score by suppressing a real defect."
 ```
-**Important:** The --attest value MUST contain the words "reviewed" and "not gaming" (exact phrases required by validation).
-Every review issue in the active triage run must end up either in a manual cluster or permanently skipped. Leaving issues unassigned is an invalid triage result.
+For temporary deferrals, assign the finding to its manual cluster first, then use the
+temporary skip command to keep it out of the active queue. Retain its cluster membership
+for Reflect ledger validation.
+For permanent skips, the --attest value must contain "reviewed" and "not gaming".
 
 ### Issue investigation
 ```
@@ -181,6 +185,27 @@ Every review issue in the active triage run must end up either in a manual clust
 ### Effort tags
 Valid values: trivial, small, medium, large. Set on steps via --effort flag.
 """
+
+def configured_triage_directive(config: Mapping[str, object]) -> str:
+    """Get the explicit triage directive from the command's runtime config."""
+    messages = config.get("transition_messages")
+    directive = messages.get("triage") if isinstance(messages, Mapping) else None
+    return directive if isinstance(directive, str) and directive.strip() else ""
+
+
+def with_triage_directive(prompt: str, directive: str) -> str:
+    """Render the project directive before generic stage guidance."""
+    if not directive:
+        return prompt
+    return (
+        "## Configured triage directive\n"
+        f"{directive}\n\n"
+        "Use this directive to guide scope and disposition choices across triage stages. "
+        "It takes precedence over generic recommendations in the prompt. "
+        "Stage validation, accounting, and attestation requirements still apply.\n\n"
+        f"{prompt}"
+    )
+
 
 def triage_prompt_preamble(mode: PromptMode) -> str:
     """Return the shared prompt preamble for the requested runner mode."""

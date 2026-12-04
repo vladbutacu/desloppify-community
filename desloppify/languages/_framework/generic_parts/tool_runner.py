@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import shlex
+import shutil
 import subprocess  # nosec B404
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ SubprocessRun = Callable[..., subprocess.CompletedProcess[str]]
 ToolParser = Callable[[str, Path], list[dict] | tuple[list[dict], dict]]
 
 _SHELL_META_CHARS = re.compile(r"[|&;<>()$`\n]")
+_BATCH_EXPANSION_CHARS = re.compile(r'[%!^"\r\n\x00]')
 logger = logging.getLogger(__name__)
 
 
@@ -40,17 +42,45 @@ def _shell_argv(cmd: str) -> list[str]:
     return ["/bin/sh", "-c", cmd]
 
 
-def resolve_command_argv(cmd: str) -> list[str]:
-    """Return argv for subprocess.run without relying on shell=True."""
-    if _SHELL_META_CHARS.search(cmd):
-        return _shell_argv(cmd)
+def _is_powershell_command(argv: list[str]) -> bool:
+    executable = argv[0].strip('"').replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return executable in {"pwsh", "pwsh.exe", "powershell", "powershell.exe"}
+
+
+def _resolve_windows_executable(argv: list[str]) -> list[str] | str:
+    """Resolve Windows executables and run npm batch shims through cmd.exe."""
+    if not argv:
+        return argv
+    resolved = shutil.which(argv[0])
+    if not resolved:
+        return argv
+    if resolved.lower().endswith((".cmd", ".bat")):
+        if any(_BATCH_EXPANSION_CHARS.search(arg) for arg in (resolved, *argv[1:])):
+            raise ValueError("Windows batch command contains an argument cmd.exe can reinterpret")
+        arguments = subprocess.list2cmdline(argv[1:])
+        command = f'"{resolved}"' + (f" {arguments}" if arguments else "")
+        # Send cmd's outer quotes verbatim through CreateProcess.
+        return f'cmd.exe /d /s /v:off /c "{command}"'
+    return [resolved, *argv[1:]]
+
+
+def resolve_command_argv(cmd: str) -> list[str] | str:
+    """Return process arguments or a raw Windows batch command line."""
     try:
         argv = shlex.split(cmd, posix=os.name != "nt")
     except ValueError:
         return _shell_argv(cmd)
+    if not argv:
+        return _shell_argv(cmd)
     if os.name == "nt":
         argv = [arg[1:-1] if len(arg) >= 2 and arg[0] == arg[-1] == '"' else arg for arg in argv]
-    return argv if argv else _shell_argv(cmd)
+        if argv and _is_powershell_command(argv):
+            return _resolve_windows_executable(argv)
+    if _SHELL_META_CHARS.search(cmd):
+        return _shell_argv(cmd)
+    if os.name == "nt":
+        return _resolve_windows_executable(argv)
+    return argv
 
 
 def _output_preview(output: str, *, limit: int = 160) -> str:
@@ -90,6 +120,13 @@ def run_tool_result(
             entries=[],
             status="error",
             error_kind="tool_not_found",
+            message=str(exc),
+        )
+    except ValueError as exc:
+        return ToolRunResult(
+            entries=[],
+            status="error",
+            error_kind="invalid_command",
             message=str(exc),
         )
     except subprocess.TimeoutExpired as exc:

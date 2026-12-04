@@ -174,9 +174,16 @@ def save_plan(plan: PlanModel | dict, path: Path | None = None) -> None:
     """Validate and save plan to disk atomically."""
     ensure_plan_defaults(plan)
     plan["updated"] = utc_now()
-    validate_plan(plan)
-
     plan_path = path or _default_plan_file()
+    runtime_state = current_runtime_context().state_file
+    owner_language = (
+        _language_from_state_path(runtime_state)
+        if runtime_state is not None and runtime_state.parent == plan_path.parent
+        else None
+    )
+    if plan_path.name == "plan.json" and owner_language is not None:
+        plan.setdefault("plan_owner_language", owner_language)
+    validate_plan(plan)
     plan_path.parent.mkdir(parents=True, exist_ok=True)
 
     content = json.dumps(plan, indent=2, default=json_default) + "\n"
@@ -196,8 +203,110 @@ def save_plan(plan: PlanModel | dict, path: Path | None = None) -> None:
 
 
 def plan_path_for_state(state_path: Path) -> Path:
-    """Derive plan.json path from a state file path."""
-    return state_path.parent / "plan.json"
+    """Resolve the plan paired with a state, retaining a uniquely owned legacy plan."""
+    language = _language_from_state_path(state_path)
+    if language is None:
+        return state_path.parent / "plan.json"
+
+    language_plan = state_path.parent / f"plan-{language}.json"
+    if language_plan.exists():
+        return language_plan
+
+    legacy_plan = state_path.parent / "plan.json"
+    if not legacy_plan.exists():
+        return language_plan
+
+    state_files = sorted(state_path.parent.glob("state-*.json"))
+    owner = _legacy_plan_language(legacy_plan, state_files)
+    if owner is not None:
+        return legacy_plan if owner == language else language_plan
+    if not state_files:
+        return legacy_plan
+
+    if len(state_files) == 1:
+        owner = _language_from_state_path(state_files[0])
+        return legacy_plan if owner == language else language_plan
+    return language_plan
+
+
+def _language_from_state_path(state_path: Path) -> str | None:
+    name = state_path.name
+    if not name.startswith("state-") or state_path.suffix != ".json":
+        return None
+    language = state_path.stem.removeprefix("state-")
+    return language or None
+
+
+def _legacy_plan_language(plan_path: Path, state_files: list[Path]) -> str | None:
+    """Infer a legacy plan's language only from uniquely attributable issue IDs."""
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(plan, dict):
+        return None
+    pinned_owner = plan.get("plan_owner_language")
+    if isinstance(pinned_owner, str) and pinned_owner:
+        return pinned_owner
+    evidence_ids = _legacy_plan_issue_ids(plan)
+    if not evidence_ids:
+        return None
+
+    owners: set[str] = set()
+    for state_file in state_files:
+        language = _language_from_state_path(state_file)
+        if language is None:
+            continue
+        try:
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            continue
+        if not isinstance(state, dict):
+            continue
+        items = state.get("work_items") or state.get("issues")
+        if not isinstance(items, dict):
+            continue
+        if evidence_ids.intersection(items):
+            owners.add(language)
+
+    return next(iter(owners)) if len(owners) == 1 else None
+
+
+def _legacy_plan_issue_ids(plan: dict) -> set[str]:
+    """Collect issue IDs retained in queue, clustering, skip, and execution data."""
+    issue_ids: set[str] = set()
+
+    def add_values(value: object) -> None:
+        if isinstance(value, str) and value:
+            issue_ids.add(value)
+        elif isinstance(value, list):
+            issue_ids.update(item for item in value if isinstance(item, str) and item)
+
+    add_values(plan.get("queue_order"))
+    add_values(plan.get("uncommitted_issues"))
+
+    clusters = plan.get("clusters")
+    if isinstance(clusters, dict):
+        for cluster in clusters.values():
+            if isinstance(cluster, dict):
+                add_values(cluster.get("issue_ids"))
+
+    skipped = plan.get("skipped")
+    if isinstance(skipped, dict):
+        add_values(list(skipped))
+        for entry in skipped.values():
+            if isinstance(entry, dict):
+                add_values(entry.get("issue_id"))
+
+    for key in ("execution_log", "commit_log"):
+        records = plan.get(key)
+        if isinstance(records, list):
+            for record in records:
+                if isinstance(record, dict):
+                    add_values(record.get("issue_id"))
+                    add_values(record.get("issue_ids"))
+
+    return issue_ids
 
 
 def has_living_plan(path: Path | None = None) -> bool:

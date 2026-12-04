@@ -82,6 +82,8 @@ def test_dimension_trajectories_marks_stagnant_and_counts_investment() -> None:
             ),
         ]
     )
+    for day, entry in enumerate(history, start=1):
+        entry["timestamp"] = f"2026-03-0{day}T00:00:00Z"
     trajectories = dimension_trajectories(
         history,
         {
@@ -145,15 +147,59 @@ def test_churn_and_rework_helpers_surface_expected_entries() -> None:
 
 def test_investment_matches_scored_dimension_names() -> None:
     work_items = dict([
-        _review_issue("review::a", dimension="logic_clarity", status="fixed"),
-        _review_issue("review::b", dimension="Logic clarity", status="fixed"),
-        ("coverage::c", {"detector": "test_coverage", "status": "fixed"}),
+        _review_issue("review::a", dimension="logic_clarity", status="fixed", resolved_at="2026-03-01"),
+        _review_issue("review::b", dimension="Logic clarity", status="fixed", resolved_at="2026-03-01"),
+        ("coverage::c", {"detector": "test_coverage", "status": "fixed", "resolved_at": "2026-03-01"}),
     ])
     trajectories = dimension_trajectories(
-        [], {"Logic clarity": {"strict": 90}, "Test health": {"strict": 80}}, work_items,
+        [{"timestamp": "2026-03-01"}],
+        {"Logic clarity": {"strict": 90}, "Test health": {"strict": 80}}, work_items,
     )
     assert trajectories["Logic clarity"].recent_investment == 2
     assert trajectories["Test health"].recent_investment == 1
+
+
+def test_strategist_reads_completed_retained_clusters_from_plan() -> None:
+    plan = {
+        "clusters": {
+            "finished": {
+                "execution_status": "done", "description": "Remove unused branches",
+                "issue_ids": ["review::one", "review::two"],
+            },
+            "pending": {"execution_status": "pending", "issue_ids": ["review::three"]},
+        },
+        "commit_log": [{
+            "sha": "abc123", "recorded_at": "2026-03-02",
+            "issue_ids": ["review::one", "review::two"],
+        }],
+        "execution_log": [{
+            "action": "cluster_done", "cluster_name": "finished",
+            "timestamp": "2026-03-01",
+        }],
+    }
+    completed = completed_cluster_summary_from_plan(plan, {})
+    assert [(item.name, item.issue_count, item.completed_at) for item in completed] == [
+        ("finished", 2, "2026-03-01"),
+    ]
+
+
+def test_recent_investment_uses_oldest_timestamp_in_score_window() -> None:
+    history = [
+        {"timestamp": "2000-01-01", "dimension_scores": {"naming": {"strict": 60.0}}},
+        {"timestamp": "2026-03-02", "dimension_scores": {"naming": {"strict": 70.0}}},
+    ]
+    work_items = dict(
+        _review_issue(issue_id, dimension="naming", status="fixed", resolved_at=resolved_at)
+        for issue_id, resolved_at in (
+            ("old", "2000-01-01"),
+            ("current", "2026-03-02T01:00:00+01:00"),
+            ("since_scan", "2026-03-03"),
+            ("legacy", None),
+        )
+    )
+    assert dimension_trajectories(history, {}, work_items, window=1)["naming"].recent_investment == 2
+    assert dimension_trajectories(history, {}, work_items, window=2)["naming"].recent_investment == 3
+    assert dimension_trajectories([], {"naming": {}}, work_items)["naming"].recent_investment == 0
 
 
 def test_backlog_groups_registered_detectors_and_preserves_custom_dimensions() -> None:
@@ -262,6 +308,7 @@ def test_execution_inventory_commit_history_and_collect_strategist_input() -> No
     assert execution.total_resolved == 2
     assert execution.total_done == 1
     assert execution.total_skipped == 1
+    assert execution.skip_rate == 0.333
 
     commits = commit_history_analysis(plan["commit_log"])
     assert commits.total_commits == 1

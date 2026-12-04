@@ -56,6 +56,7 @@ def _parse_cargo_messages(
     *,
     allowed_levels: set[str],
     skip_inline_cfg_test_modules: bool = False,
+    include_span_details: bool = False,
 ) -> list[dict[str, Any]]:
     entries: list[dict[str, Any]] = []
     scan_root = scan_path.resolve()
@@ -102,13 +103,19 @@ def _parse_cargo_messages(
         summary = rendered.splitlines()[0].strip()
         if code and code not in summary:
             summary = f"[{code}] {summary}"
-        entries.append(
-            {
-                "file": filename,
-                "line": line_no,
-                "message": summary,
-            }
-        )
+        entry: dict[str, Any] = {"file": filename, "line": line_no, "message": summary}
+        if include_span_details:
+            column = span.get("column_start")
+            if isinstance(column, int):
+                entry["column"] = column
+            span_rows = span.get("text")
+            if isinstance(span_rows, list):
+                entry["span_text"] = tuple(
+                    row["text"].strip()
+                    for row in span_rows
+                    if isinstance(row, dict) and isinstance(row.get("text"), str)
+                )
+        entries.append(entry)
     return entries
 
 
@@ -129,6 +136,7 @@ def parse_clippy_messages(output: str, scan_path: Path) -> list[dict[str, Any]]:
         output,
         scan_path,
         allowed_levels={"warning", "error"},
+        include_span_details=True,
         # Inline `#[cfg(test)] mod ...` blocks live in production files, so
         # line-level filtering prevents test-only diagnostics from inflating
         # production debt.
@@ -741,6 +749,16 @@ def _run_cargo_metadata(
             capture_output=True,
             text=True,
             timeout=120,
+        )
+    except ValueError as exc:
+        return (
+            ToolRunResult(
+                entries=[],
+                status="error",
+                error_kind="invalid_command",
+                message=str(exc),
+            ),
+            [],
         )
     except FileNotFoundError as exc:
         return (

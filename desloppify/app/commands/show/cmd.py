@@ -47,6 +47,7 @@ class ShowOptions:
     show_code: bool = False
     chronic: bool = False
     no_budget: bool = False
+    findings_only: bool = False
     output_file: str | None = None
     top: int = 20
 
@@ -57,6 +58,7 @@ class ShowOptions:
             show_code=bool(getattr(args, "code", False)),
             chronic=bool(getattr(args, "chronic", False)),
             no_budget=bool(getattr(args, "no_budget", False)),
+            findings_only=bool(getattr(args, "findings_only", False)),
             output_file=getattr(args, "output", None),
             top=int(getattr(args, "top", 20) or 20),
         )
@@ -119,53 +121,55 @@ def cmd_show(args: argparse.Namespace) -> None:
     if not require_issue_inventory(state):
         return
 
-    skill_warning = check_skill_version()
-    if skill_warning:
-        print(colorize(f"  {skill_warning}", "yellow"))
-    config_warning = check_config_staleness(config)
-    if config_warning:
-        print(colorize(f"  {config_warning}", "yellow"))
-
-    print_triage_guardrail_info(state=state)
-
     opts = ShowOptions.from_args(args)
+    if not opts.findings_only:
+        skill_warning = check_skill_version()
+        if skill_warning:
+            print(colorize(f"  {skill_warning}", "yellow"))
+        config_warning = check_config_staleness(config)
+        if config_warning:
+            print(colorize(f"  {config_warning}", "yellow"))
+        print_triage_guardrail_info(state=state)
 
     ok, pattern, status_filter, scope = resolve_show_scope(args)
     if not ok or pattern is None:
         raise SystemExit(2)
 
-    lang = resolve_lang(args)
-    lang_name = lang.name if lang else None
-    narrative = compute_narrative(
-        state,
-        context=NarrativeContext(lang=lang_name, command="show"),
-    )
-
-    entity = resolve_entity(pattern, state)
-    if _handle_special_entity_views(
-        entity=entity,
-        state=state,
-        config=config,
-        lang_name=lang_name,
-        pattern_raw=opts.pattern_raw,
-    ):
-        return
-
-    match_result = _load_entity_matches(
-        state=state,
-        entity=entity,
-        pattern=pattern,
-        status_filter=status_filter,
-        scope=scope,
-        chronic=opts.chronic,
-    )
-    if match_result is None:
-        return
-    pattern, matches = match_result
-
-    if not matches:
-        _render_no_matches(entity, pattern, status_filter, narrative, state, config)
-        return
+    if opts.findings_only:
+        matches = load_matches(state, scope=scope, status_filter=status_filter, chronic=opts.chronic)
+        if not matches:
+            print(colorize(f"No {status_filter} issues matching: {pattern}", "yellow"))
+            return
+    else:
+        lang = resolve_lang(args)
+        lang_name = lang.name if lang else None
+        narrative = compute_narrative(
+            state,
+            context=NarrativeContext(lang=lang_name, command="show"),
+        )
+        entity = resolve_entity(pattern, state)
+        if _handle_special_entity_views(
+            entity=entity,
+            state=state,
+            config=config,
+            lang_name=lang_name,
+            pattern_raw=opts.pattern_raw,
+        ):
+            return
+        match_result = _load_entity_matches(
+            state=state,
+            entity=entity,
+            pattern=pattern,
+            status_filter=status_filter,
+            scope=scope,
+            chronic=opts.chronic,
+        )
+        if match_result is None:
+            return
+        pattern, matches = match_result
+        if not matches:
+            _render_no_matches(entity, pattern, status_filter, narrative, state, config)
+            return
 
     (
         surfaced_matches,
@@ -191,7 +195,8 @@ def cmd_show(args: argparse.Namespace) -> None:
             global_noise_budget=global_noise_budget,
         ),
     )
-    write_query({"command": "show", **payload, "narrative": narrative})
+    if not opts.findings_only:
+        write_query({"command": "show", **payload, "narrative": narrative})
 
     if opts.output_file:
         if write_show_output_file(opts.output_file, payload, len(surfaced_matches)):
@@ -210,6 +215,8 @@ def cmd_show(args: argparse.Namespace) -> None:
         global_noise_budget=global_noise_budget,
         budget_warning=budget_warning,
     )
+    if opts.findings_only:
+        return
     plan_active = _active_plan_or_none()
     show_agent_plan(narrative, surfaced_matches, plan=plan_active)
     show_subjective_followup(

@@ -144,3 +144,16 @@ class TestDetectPropInterfaceBloat:
         entries, _ = detect_prop_interface_bloat(tmp_path)
         assert len(entries) == 1
         assert entries[0]["kind"] == "state"
+
+    def test_multiline_union_alternatives_are_not_counted_as_properties(self, tmp_path):
+        alternatives = "\n".join(f'    | "option{index}"' for index in range(14))
+        _write(
+            tmp_path,
+            "sample.ts",
+            f"export interface SampleProps {{\n  mode:\n{alternatives};\n}}\n",
+        )
+
+        entries, total = detect_prop_interface_bloat(tmp_path)
+
+        assert total == 1
+        assert entries == []

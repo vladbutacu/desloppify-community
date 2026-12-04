@@ -12,6 +12,7 @@ from desloppify.app.commands.helpers.state import require_scan_metrics
 from desloppify.base.exception_sets import CommandError
 
 from .batch.orchestrator import do_import_run, do_run_batches
+from .batch.scope import require_subprocess_runner
 from .external import do_external_start, do_external_submit
 from .importing.cmd import do_import, do_validate_import
 from .importing.flags import ReviewImportConfig
@@ -243,6 +244,9 @@ def cmd_review(args: argparse.Namespace) -> None:
         opts,
         mode_flags=mode_flags,
     )
+
+    if opts.run_batches:
+        require_subprocess_runner(getattr(args, "runner", "codex") or "codex")
 
     # Default prepare and --run-batches need real scan-backed context rather
     # than reconstructed plan inventory.

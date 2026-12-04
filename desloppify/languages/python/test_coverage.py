@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+from desloppify.base.discovery.paths import get_project_root
 
 # Python: does the file contain any function definition?
 _PY_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+", re.MULTILINE)
@@ -45,6 +47,7 @@ TEST_FUNCTION_RE = re.compile(r"^\s*(?:async\s+)?def\s+(test_\w+)\s*\(", re.MULT
 
 # Python package __init__ files can explicitly re-export concrete submodules.
 BARREL_BASENAMES: set[str] = {"__init__.py"}
+ALLOW_MODULE_NAME_FALLBACK = False
 
 PY_IMPORT_MODULE_RE = re.compile(
     r"(?P<name>\w+)\s*=\s*import_module\(\s*['\"](?P<spec>[\w.]+)['\"]\s*\)"
@@ -67,15 +70,20 @@ def _normalized_path(path: str) -> str:
     return path.replace("\\", "/")
 
 
-def _match_production_candidate(candidate: str, production_files: set[str]) -> str | None:
+def _match_production_candidate(
+    candidate: str, production_files: set[str], *, allow_suffix: bool = True,
+) -> str | None:
     normalized_candidate = _normalized_path(candidate).lstrip("/")
+    project_relative = _normalized_path(str(get_project_root())).strip("/") + "/" + normalized_candidate
     exact_matches = [
         prod
         for prod in production_files
-        if _normalized_path(prod).lstrip("/") == normalized_candidate
+        if _normalized_path(prod).lstrip("/") in {normalized_candidate, project_relative}
     ]
     if len(exact_matches) == 1:
         return exact_matches[0]
+    if not allow_suffix or exact_matches:
+        return None
 
     suffix = f"/{normalized_candidate}"
     suffix_matches = [
@@ -128,26 +136,37 @@ def resolve_import_spec(
     spec: str, test_path: str, production_files: set[str]
 ) -> str | None:
     """Best-effort module-spec to source-file resolution for direct imports."""
-    module_path = spec.strip().replace(".", "/")
+    spec = spec.strip()
+    relative_spec = spec.lstrip(".")
+    levels = len(spec) - len(relative_spec)
+    if levels:
+        if not test_path:
+            return None
+        root = PurePosixPath(_normalized_path(test_path)).parent
+        for _ in range(levels - 1):
+            root = root.parent
+        module = root.joinpath(*relative_spec.split("."))
+        for candidate in _module_path_candidates(module.as_posix()):
+            matched = _match_production_candidate(candidate, production_files, allow_suffix=False)
+            if matched:
+                return matched
+        return None
+    module_path = spec.replace(".", "/")
     if not module_path or module_path.startswith("/"):
         return None
 
     candidates = _module_path_candidates(module_path)
     for candidate in candidates:
+        explicit_paths = [candidate, *(f"{prefix}{candidate}" for prefix in _layout_prefixes())]
+        if test_path:
+            explicit_paths.append(os.path.join(os.path.dirname(test_path), candidate))
+        for explicit in explicit_paths:
+            matched = _match_production_candidate(explicit, production_files, allow_suffix=False)
+            if matched:
+                return matched
         matched = _match_production_candidate(candidate, production_files)
         if matched:
             return matched
-        # Try layout-prefixed variants (src/ and pyproject-declared roots).
-        for prefix in _layout_prefixes():
-            prefixed = f"{prefix}{candidate}"
-            matched = _match_production_candidate(prefixed, production_files)
-            if matched:
-                return matched
-        if test_path:
-            sibling = os.path.join(os.path.dirname(test_path), candidate)
-            matched = _match_production_candidate(sibling, production_files)
-            if matched:
-                return matched
     return None
 
 
@@ -251,7 +270,8 @@ def parse_test_import_specs(content: str) -> list[str]:
             imported_name = m.group(2)
             specs.append(package)
             if imported_name:
-                specs.append(f"{package}.{imported_name}")
+                separator = "" if package.endswith(".") else "."
+                specs.append(f"{package}{separator}{imported_name}")
     return specs
 
 
