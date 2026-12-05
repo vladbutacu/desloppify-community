@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1](https://github.com/vladbutacu/desloppify-community/compare/v1.1.0...v1.1.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* resolve community backlog defects ([#6](https://github.com/vladbutacu/desloppify-community/issues/6)) ([ef31b10](https://github.com/vladbutacu/desloppify-community/commit/ef31b10b31fb12a7c014ba9eef14d0866a7e20c8))
+
 ## [1.1.0](https://github.com/vladbutacu/desloppify-community/compare/v1.0.0...v1.1.0) (2026-12-04)
 
 
