@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
+import subprocess  # nosec B404
 import sys
 from argparse import Namespace
 from pathlib import Path
@@ -29,6 +29,7 @@ from desloppify.base.exception_sets import ScanQueueBlockedError
 from desloppify.base.runtime_state import RuntimeContext, runtime_scope
 
 _PROMPT_ARG_MAX_CHARS = 16_000
+_CMD_UNSAFE_CHARS = frozenset('&|<>()^%!"\r\n\x00')
 
 
 def _resolve_executable(name: str) -> list[str]:
@@ -80,11 +81,15 @@ def _wrap_cmd_c(cmd: list[str]) -> list[str]:
 
         ["cmd", "/c", "codex exec -C \\"path with spaces\\" ..."]
 
-    ``list2cmdline`` on the outer list then leaves the inner string untouched
-    (it contains no special characters that need additional quoting), and
-    ``cmd /c`` receives exactly the string we intended.
+    Arguments containing characters that ``cmd.exe`` can reinterpret are
+    rejected before ``list2cmdline`` applies its CRT quoting rules.
     """
     if len(cmd) >= 3 and cmd[0].lower() == "cmd" and cmd[1].lower() == "/c":
+        # list2cmdline applies CRT quoting, not cmd.exe escaping.
+        if any(any(char in arg for char in _CMD_UNSAFE_CHARS) for arg in cmd[2:]):
+            raise ValueError(
+                "Windows batch command contains characters cmd.exe can reinterpret"
+            )
         inner = subprocess.list2cmdline(cmd[2:])
         return ["cmd", "/c", inner]
     return cmd

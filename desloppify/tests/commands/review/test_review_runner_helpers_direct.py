@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 import desloppify.app.commands.review.batch.orchestrator as orchestrator_mod
 import desloppify.app.commands.review.batch.prompt_template as prompt_template_mod
 import desloppify.app.commands.review.runner_opencode as runner_opencode_mod
@@ -393,6 +395,21 @@ def test_opencode_batch_command_wraps_cmd_shim_and_omits_prompt_from_argv(
     assert str(tmp_path) in inner
     assert '<dim>' not in inner
     assert runner_opencode_mod.opencode_prompt_via_stdin(cmd) is True
+
+
+def test_opencode_batch_command_rejects_cmd_metacharacters_in_env(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(runner_opencode_mod.sys, "platform", "win32")
+    monkeypatch.setattr(
+        runner_opencode_mod.shutil,
+        "which",
+        lambda _name: r"C:\Users\dev\npm\opencode.CMD",
+    )
+    monkeypatch.setenv("DESLOPPIFY_OPENCODE_MODEL", "safe&whoami")
+
+    with pytest.raises(ValueError, match="cmd.exe"):
+        runner_opencode_mod.opencode_batch_command(prompt="review", repo_root=tmp_path)
 
 
 def test_opencode_batch_command_direct_exe_on_windows_keeps_prompt_in_argv(

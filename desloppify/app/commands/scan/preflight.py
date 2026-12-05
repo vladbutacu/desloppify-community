@@ -147,7 +147,10 @@ def scan_queue_preflight(args: object) -> None:
             _log_preflight(plan, "allowed", "snapshot execution queue empty", 0)
             return
     except Exception:
-        pass  # Fall through to the normal gate
+        _logger.warning(
+            "Snapshot queue check failed; using the conservative scan queue gate",
+            exc_info=True,
+        )
 
     remaining = breakdown.queue_total
     _log_preflight(plan, "blocked", f"{remaining} item(s) remaining", remaining)

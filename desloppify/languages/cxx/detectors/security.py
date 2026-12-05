@@ -59,7 +59,7 @@ _REMEDIATIONS = {
     "unsafe_c_string": (
         "Use bounded APIs or std::string/std::array with explicit size checks."
     ),
-    "insecure_random": "Use a cryptographic RNG instead of rand() for secrets or tokens.",
+    "insecure_random": "Use a cryptographic random source for secrets or tokens.",
     "weak_crypto_hash": (
         "Use a modern hash or password-hashing algorithm appropriate to the use case."
     ),

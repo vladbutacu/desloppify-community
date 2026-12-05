@@ -2,9 +2,59 @@
 
 from __future__ import annotations
 
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 import pytest
 
 from desloppify.app.commands.helpers import transition_messages as mod
+
+
+def test_hermes_request_does_not_follow_redirects(monkeypatch):
+    redirected_hits: list[str] = []
+
+    class TargetHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            redirected_hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"success": true}')
+
+        def log_message(self, _format, *_args):
+            pass
+
+    target_server = ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+    target_thread = threading.Thread(target=target_server.serve_forever, daemon=True)
+    target_thread.start()
+    redirect_target = f"http://127.0.0.1:{target_server.server_port}/capture"
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", redirect_target)
+            self.end_headers()
+
+        def log_message(self, _format, *_args):
+            pass
+
+    redirect_server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    redirect_thread = threading.Thread(target=redirect_server.serve_forever, daemon=True)
+    redirect_thread.start()
+    monkeypatch.setattr(mod, "_hermes_port", lambda: redirect_server.server_port)
+
+    try:
+        result = mod._hermes_get("/sessions/_any")
+    finally:
+        redirect_server.shutdown()
+        target_server.shutdown()
+        redirect_thread.join(timeout=2)
+        target_thread.join(timeout=2)
+        redirect_server.server_close()
+        target_server.server_close()
+
+    assert result == {"error": "Redirect refused (302)"}
+    assert redirected_hits == []
 
 
 @pytest.fixture()

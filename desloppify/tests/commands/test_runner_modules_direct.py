@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import desloppify.app.commands.runner.codex_batch as codex_batch_mod
 import desloppify.app.commands.runner.run_logs as run_logs_mod
 
@@ -31,6 +33,22 @@ def test_wrap_cmd_c_collapses_arguments_into_single_string() -> None:
     simple = wrap(["cmd", "/c", "codex", "exec", "-C", "repo"])
     assert len(simple) == 3
     assert simple[2] == "codex exec -C repo"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "repo&whoami",
+        "repo%PATH%",
+        "repo!whoami",
+        "repo^whoami",
+        "repo|whoami",
+        "repo\nwhoami",
+    ],
+)
+def test_wrap_cmd_c_rejects_cmd_interpreted_arguments(value: str) -> None:
+    with pytest.raises(ValueError, match="cmd.exe"):
+        codex_batch_mod._wrap_cmd_c(["cmd", "/c", "codex.cmd", "-C", value])
 
 
 def test_codex_batch_command_on_windows_collapses_cmd_c(monkeypatch, tmp_path: Path) -> None:
