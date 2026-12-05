@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.2](https://github.com/vladbutacu/desloppify-community/compare/v1.1.1...v1.1.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* harden command execution and local API handling ([#8](https://github.com/vladbutacu/desloppify-community/issues/8)) ([34f42d4](https://github.com/vladbutacu/desloppify-community/commit/34f42d46c599c06cfaf8cae49589076dff157d00))
+
 ## [1.1.1](https://github.com/vladbutacu/desloppify-community/compare/v1.1.0...v1.1.1) (2026-12-04)
 
 
