@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -135,6 +136,49 @@ def test_queue_remaining_blocks_scan():
         mock_state_mod.load_state.return_value = {"issues": {}}
         scan_queue_preflight(args)
     assert "remaining in your queue" in str(exc_info.value)
+
+
+def test_snapshot_check_failure_is_logged_and_keeps_scan_blocked(caplog):
+    from desloppify.app.commands.helpers.queue_progress import QueueBreakdown
+
+    class BrokenSnapshot:
+        @property
+        def execution_items(self):
+            raise RuntimeError("snapshot unavailable")
+
+    args = SimpleNamespace(profile=None, force_rescan=False, state=None, lang="python")
+    plan = {"plan_start_scores": {"strict": 80.0}}
+    context = SimpleNamespace(snapshot=BrokenSnapshot())
+    with (
+        patch(
+            "desloppify.app.commands.scan.preflight.resolve_plan_load_status",
+            return_value=_plan_status(plan),
+        ),
+        patch(
+            "desloppify.app.commands.scan.preflight.state_path",
+            return_value="/tmp/test-state.json",
+        ),
+        patch("desloppify.app.commands.scan.preflight.state_mod") as mock_state_mod,
+        patch(
+            "desloppify.app.commands.scan.preflight.queue_context",
+            return_value=context,
+        ),
+        patch(
+            "desloppify.app.commands.scan.preflight.plan_aware_queue_breakdown",
+            return_value=QueueBreakdown(queue_total=5),
+        ),
+        patch(
+            "desloppify.app.commands.scan.preflight.live_planned_queue_empty",
+            return_value=False,
+        ),
+        patch("desloppify.app.commands.scan.preflight._log_preflight"),
+        caplog.at_level(logging.WARNING),
+        pytest.raises(CommandError, match="remaining in your queue"),
+    ):
+        mock_state_mod.load_state.return_value = {"issues": {}}
+        scan_queue_preflight(args)
+
+    assert "Snapshot queue check failed" in caplog.text
 
 
 def test_queue_with_only_subjective_items_allows_scan():

@@ -998,7 +998,7 @@ class TestWontfixAutoResolution:
             file="src/a.py",
             lang="python",
         )
-        initial = merge_scan(
+        merge_scan(
             st,
             [issue],
             MergeScanOptions(

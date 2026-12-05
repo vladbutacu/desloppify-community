@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
-
 from desloppify.engine._plan.refresh_lifecycle import carry_forward_subjective_review
 from desloppify.engine._work_queue.core import QueueBuildOptions
 from desloppify.engine._work_queue.core import build_work_queue as _build_work_queue

@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
-from desloppify.app.commands.runner.codex_batch import CodexBatchRunnerDeps
+from desloppify.app.commands.runner.codex_batch import (
+    CodexBatchRunnerDeps,
+    _wrap_cmd_c,
+)
 
 from .runner_process_impl.attempts import (
     handle_early_attempt_return as _handle_early_attempt_return,
@@ -64,9 +66,7 @@ def opencode_batch_command(*, prompt: str, repo_root: Path) -> list[str]:
     cmd.extend(["--dir", str(repo_root)])
     if not prompt_via_stdin:
         cmd.append(prompt)
-    if len(cmd) >= 3 and cmd[0].lower() == "cmd" and cmd[1].lower() == "/c":
-        cmd = ["cmd", "/c", subprocess.list2cmdline(cmd[2:])]
-    return cmd
+    return _wrap_cmd_c(cmd)
 
 
 def opencode_prompt_via_stdin(cmd: list[str]) -> bool:

@@ -19,6 +19,14 @@ _NON_POSTFLIGHT = frozenset({"execute", "scan"})
 _HERMES_PORT_FILE = _os.path.expanduser("~/.hermes/control_api.port")
 
 
+class _NoRedirectHandler(_urlreq.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_HERMES_OPENER = _urlreq.build_opener(_NoRedirectHandler())
+
+
 def _hermes_available() -> bool:
     """Check if Hermes integration is enabled in config."""
     try:
@@ -36,18 +44,24 @@ def _hermes_port() -> int:
         return 47823
 
 
+def _hermes_json_request(req: _urlreq.Request) -> dict:
+    try:
+        with _HERMES_OPENER.open(req, timeout=5) as resp:
+            return _json.loads(resp.read())
+    except _urlerr.HTTPError as e:
+        if 300 <= e.code < 400:
+            return {"error": f"Redirect refused ({e.code})"}
+        return _json.loads(e.read())
+    except (_urlerr.URLError, OSError) as e:
+        return {"error": str(e)}
+
+
 def _hermes_get(path: str) -> dict:
     """GET a Hermes control API endpoint. Stdlib-only, no deps."""
     url = f"http://127.0.0.1:{_hermes_port()}{path}"
     req = _urlreq.Request(url, method="GET",
                           headers={"X-Hermes-Control": "1"})
-    try:
-        with _urlreq.urlopen(req, timeout=5) as resp:
-            return _json.loads(resp.read())
-    except _urlerr.HTTPError as e:
-        return _json.loads(e.read())
-    except (_urlerr.URLError, OSError) as e:
-        return {"error": str(e)}
+    return _hermes_json_request(req)
 
 
 def _hermes_send_message(text: str, mode: str = "queue") -> dict:
@@ -57,13 +71,7 @@ def _hermes_send_message(text: str, mode: str = "queue") -> dict:
     req = _urlreq.Request(url, data=data, method="POST",
                           headers={"Content-Type": "application/json",
                                    "X-Hermes-Control": "1"})
-    try:
-        with _urlreq.urlopen(req, timeout=5) as resp:
-            return _json.loads(resp.read())
-    except _urlerr.HTTPError as e:
-        return _json.loads(e.read())
-    except (_urlerr.URLError, OSError) as e:
-        return {"error": str(e)}
+    return _hermes_json_request(req)
 
 
 def _resolve_hermes_model(phase: str, hermes_models: dict) -> str | None:
